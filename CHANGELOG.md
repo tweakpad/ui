@@ -1,5 +1,23 @@
 # @tweakpad/ui
 
+## 0.5.4
+
+### Patch Changes
+
+- ffefe93: `on…` callback properties (`onValueChange`, `onOpenChange`, `onClick` and the rest) are no longer reactive: an element only calls its callback, so a new function no longer re-renders it. A parent that re-renders with inline handlers, as React and Vue applications usually write them, now updates only the elements whose own properties changed. The Carousel still hands its controller to an `onControllerChange` set later, without a render.
+- df8c5f5: Set `expand-only` on a collapsible Code Block to hide the control once the code is expanded. The entire Expand row is clickable, and its bottom corners follow the code block's radius.
+- 32b3ee1: Inline Color Input keeps its full value visible when a Tabs panel returns. Color Picker popups size to their triggers, and Color Picker, Easing Editor and Calendar restore their nested controls after reconnection.
+- c619fdc: Flow now keeps full detail at every zoom by default. Set `detail-zoom="0.3"` to opt into the previous threshold. Offscreen culling remains enabled independently. Panels mount directly with their controls. In compact mode, editors crossfade with decorative skeletons while their rows keep their height.
+
+  Controls share observation of common ancestors. A failing subscriber no longer interrupts updates to its siblings. Slider thumbs and ticks follow the track's writing direction even when a stylesheet changes it.
+
+  Flow waits for measured panel anchors before drawing a connection. Moving inside the rendered area reuses the graph and its paths. Nearby wires stay mounted through zoom reversals even if their nodes leave the viewport.
+
+  The `data-lod` markers now live on the Flow and FlowNode hosts. The public `lod` properties are unchanged.
+
+- c756b10: Slider skips unnecessary measurements and updates when mounting centered thumbs without ticks. This reduces the work of opening dense Flow graphs.
+- df8c5f5: Table and Data View now accept `variant="outline"` to draw an outer border with rounded corners. The default variant is unchanged.
+
 ## 0.5.3
 
 ### Patch Changes
