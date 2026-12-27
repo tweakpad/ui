@@ -4,6 +4,7 @@ import { divider, floatEdge, surfaceEdge } from './shared/edges.js';
 import { floatingSet } from './shared/floating-set.js';
 import { focusRing } from './shared/focus.js';
 import { activeRing, thumb } from './shared/handle.js';
+import { skeletonSurface } from './shared/skeleton.js';
 import { inlineControlLabel } from './shared/inline-control.js';
 import { selectionFill, selectionLine } from './shared/selection.js';
 import {
@@ -284,7 +285,7 @@ export const flowAppearance: PresentationDictionary = {
   'flow-node-description': [
     { declarations: { 'font-size': 'var(--tp-text-xs)', color: 'var(--tp-muted-foreground)' } },
   ],
-  'flow-node-body': [],
+  'flow-node-body': [{ selector: '& .skeletons > span', declarations: skeletonSurface() }],
   // The problem indicator's icon takes the problem's tone.
   'flow-node-problem': [
     {

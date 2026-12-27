@@ -1,13 +1,11 @@
 import type { PresentationDictionary } from '../resolver.js';
+import { skeletonSurface } from './shared/skeleton.js';
 
 export const skeletonAppearance: PresentationDictionary = {
   skeleton: [
     {
       selector: '&',
-      declarations: {
-        'border-radius': 'inherit',
-        background: 'var(--tp-muted)',
-      },
+      declarations: skeletonSurface('inherit'),
     },
     {
       selector: '&[animated][data-motion="sweep"]::after',

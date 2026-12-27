@@ -366,6 +366,11 @@ describe('FlowModel', () => {
     expect(JSON.stringify(model.toJSON())).not.toContain('123');
     expect(model.measure('a', { width: 123, height: 45 }).applied).toBe(false);
     expect(events).toHaveLength(1);
+    // Clearing measured ports changes routing once. A second empty report on re-entry does not.
+    model.measure('a', { width: 123, height: 45 }, []);
+    expect(events).toHaveLength(2);
+    model.measure('a', { width: 123, height: 45 }, []);
+    expect(events).toHaveLength(2);
     expect(model.measure('ghost', { width: 1, height: 1 }).applied).toBe(false);
     model.removeNodes(['a']);
     expect(model.measuredSize('a')).toBeUndefined();

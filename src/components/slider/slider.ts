@@ -282,8 +282,12 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
   #dragging = false;
   #control: HTMLElement | null = null;
   #observer: MutationObserver | undefined;
-  readonly #environment = new ComposedEnvironmentObserver(this, () => this.#environmentChanged());
-  #environmentSignature = '';
+  readonly #environment = new ComposedEnvironmentObserver(
+    this,
+    () => this.requestUpdate(),
+    // Track inheritance independently of the reactive locale override.
+    () => resolveLocale(this) ?? '',
+  );
   #resize: ResizeObserver | undefined;
   #measurements = new Map<string, number>();
   #activated = false;
@@ -645,18 +649,19 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
           : '0';
     return {
       ...this.#axisPosition(ratio, this.#inset(thumb)),
-      right: 'auto',
       bottom: 'auto',
       'z-index': stacking,
     };
   }
   /** The center point of a Thumb, or of a Tick, at a 0–1 ratio for a given edge inset. */
-  #axisPosition(ratio: number, inset: number): { left: string; top: string } {
+  #axisPosition(ratio: number, inset: number): Record<string, string> {
     const offset = inset * (1 - 2 * ratio);
+    // A zero-width interval centers both ticks and thumbs from the same logical
+    // edge as the range, even when a stylesheet changes direction without a render.
     return this.orientation === 'vertical'
-      ? { left: '50%', top: `calc(${(1 - ratio) * 100}% - ${offset}px)` }
+      ? { 'inset-inline': '50%', top: `calc(${(1 - ratio) * 100}% - ${offset}px)` }
       : {
-          left: `calc(${(this.direction === 'rtl' ? 1 - ratio : ratio) * 100}% + ${this.direction === 'rtl' ? -offset : offset}px)`,
+          'inset-inline': `calc(${ratio * 100}% + ${offset}px) calc(${(1 - ratio) * 100}% - ${offset}px)`,
           top: '50%',
         };
   }
@@ -686,11 +691,10 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
     } else this.#measurements.delete(thumb.inputId);
   }
   #measureThumb(thumb: TpSliderThumb, node: HTMLElement): void {
-    const rect = node.getBoundingClientRect();
     const size =
       this.orientation === 'horizontal'
-        ? node.offsetWidth || rect.width
-        : node.offsetHeight || rect.height;
+        ? node.offsetWidth || node.getBoundingClientRect().width
+        : node.offsetHeight || node.getBoundingClientRect().height;
     if (this.#measurements.get(thumb.inputId) !== size) {
       this.#measurements.set(thumb.inputId, size);
       thumb.requestUpdate();
@@ -1267,18 +1271,6 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
       if (node.nodeType === 1 && (node as Element).localName === 'tp-slider') return node === this;
     return false;
   }
-  #observeEnvironment(): void {
-    this.#environment.connect();
-    this.#environmentChanged();
-  }
-  #environmentChanged(): void {
-    if (!this.isConnected) return;
-    const signature = JSON.stringify([this.direction, this.locale || resolveLocale(this)]);
-    if (signature === this.#environmentSignature) return;
-    this.#environmentSignature = signature;
-    this.#syncThumbs();
-    this.requestUpdate();
-  }
   #syncThumbs(): void {
     for (const thumb of this.#thumbs) {
       thumb.orientation = this.orientation;
@@ -1662,7 +1654,7 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
     super.connectedCallback();
     const window = this.ownerDocument.defaultView!;
     this.#observer = new window.MutationObserver((records) => {
-      if (records.some((record) => record.attributeName === 'slot')) this.#observeEnvironment();
+      if (records.some((record) => record.attributeName === 'slot')) this.#environment.connect();
       this.thumbChanged();
     });
     this.#observer.observe(this, {
@@ -1673,6 +1665,10 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
     });
     this.#resize = new window.ResizeObserver((entries) => {
       for (const entry of entries) {
+        // An unassigned or hidden slider has no layout. Keep its last dimensions
+        // until it has a box again instead of rendering a zero-sized thumb and back.
+        const box = entry.borderBoxSize?.[0];
+        if (box && !box.inlineSize && !box.blockSize) continue;
         if (entry.target === this.#control) this.#measureControl(this.#control);
         for (const [thumb, record] of this.#registered)
           if (record.node === entry.target) this.#measureThumb(thumb, record.node);
@@ -1680,7 +1676,7 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
     });
     for (const record of this.#registered.values()) this.#resize.observe(record.node);
     if (this.#control) this.#resize.observe(this.#control);
-    this.#observeEnvironment();
+    this.#environment.connect();
     this.thumbChanged();
   }
   protected override updated(changed: PropertyValues<this>): void {

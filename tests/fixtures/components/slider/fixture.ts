@@ -763,6 +763,7 @@ async function assertField() {
     inputClaims: 'Field API/focus protocol only; real Tab/label interactions are separate',
   };
 }
+const near = (left: number, right: number) => Math.abs(left - right) < 1;
 async function assertGeometry() {
   records.length = 0;
   const slider = await create({ defaultValue: [0, 100], thumbAlignment: 'edge' });
@@ -778,7 +779,6 @@ async function assertGeometry() {
       .getBoundingClientRect();
     return { control, first, last, range };
   };
-  const near = (left: number, right: number) => Math.abs(left - right) < 1;
   let rects = geometry();
   const hitTarget = () => {
     const style = getComputedStyle(thumbs[0]!.visualElement!, '::after');
@@ -994,6 +994,41 @@ async function assertEnvironment() {
   slider.remove();
   host.remove();
   parent.remove();
+
+  // A stylesheet can change direction without notifying any attribute observer.
+  const live = await create({ defaultValue: 30, thumbAlignment: 'center', ticks: 10 });
+  const sheet = document.createElement('style');
+  live.id = 'direction-test';
+  document.head.append(sheet);
+  try {
+    await settle(live);
+    const root = live.shadowRoot!;
+    const handle = root.querySelector<TpSliderThumb>('tp-slider-thumb')!.visualElement!;
+    const ticks = root.querySelectorAll('.tick');
+    const checkCenters = (index: number, ratio: number) => {
+      const track = root.querySelector('.control')!.getBoundingClientRect();
+      const centers = [handle, ticks[index]!].map((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.left + rect.width / 2 - track.left;
+      });
+      check(
+        'C13 CSS direction keeps thumb and tick aligned at ' + ratio,
+        centers.every((x) => near(x, track.width * ratio)),
+        centers,
+      );
+    };
+    checkCenters(3, 0.3);
+    sheet.sheet!.insertRule('#direction-test { direction: rtl }');
+    checkCenters(3, 0.7);
+    live.setValue(40);
+    await settle(live);
+    checkCenters(4, 0.6);
+    sheet.sheet!.deleteRule(0);
+    checkCenters(4, 0.4);
+  } finally {
+    sheet.remove();
+    live.remove();
+  }
   return {
     checks: records.length,
     records: [...records],

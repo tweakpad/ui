@@ -1,6 +1,6 @@
 import { composedParent } from './focus.js';
 import { observeResize, observeScroll } from './observation.js';
-import { POSITIONING_PROPERTIES } from './positioning-properties.js';
+import { POSITIONING_PROPERTIES, positioningStyles } from './positioning-properties.js';
 import { visualViewportBox } from './scroll.js';
 /** A physical side of an anchor that a positioned surface is placed against. */
 export type Side = 'top' | 'right' | 'bottom' | 'left';
@@ -180,9 +180,9 @@ export function themeSpacing(element: HTMLElement, units = 1): number {
   }
 }
 
-/** Sets an inline declaration only when its value changes (`null` removes it). */
+/** Sets a geometry declaration only when its value changes (`null` removes it). */
 function writeStyle(element: HTMLElement, name: string, value: string | null): void {
-  const style = element.style;
+  const style = positioningStyles.get(element)?.() ?? element.style;
   if (value === null) {
     if (style.getPropertyValue(name)) style.removeProperty(name);
   } else if (style.getPropertyValue(name) !== value) style.setProperty(name, value);
@@ -948,13 +948,14 @@ function clearPosition(surface: HTMLElement): void {
   surface.removeAttribute('data-anchor-hidden');
   surface.removeAttribute('data-reference-hidden');
   surface.removeAttribute('data-escaped');
-  surface.style.removeProperty('position');
-  surface.style.removeProperty('translate');
-  surface.style.removeProperty('left');
-  surface.style.removeProperty('top');
-  surface.style.removeProperty('right');
-  surface.style.removeProperty('bottom');
-  for (const property of POSITIONING_PROPERTIES) surface.style.removeProperty(property);
+  const style = positioningStyles.get(surface)?.() ?? surface.style;
+  style.removeProperty('position');
+  style.removeProperty('translate');
+  style.removeProperty('left');
+  style.removeProperty('top');
+  style.removeProperty('right');
+  style.removeProperty('bottom');
+  for (const property of POSITIONING_PROPERTIES) style.removeProperty(property);
 }
 
 /** The padding box the surface's offsets resolve against, in the frame of `x` and `y`. */
@@ -1280,7 +1281,7 @@ export function positionSurface(
         options.arrow.style.removeProperty('top');
         options.arrow.removeAttribute('data-uncentered');
       }
-      if (options.matchReferenceWidth) surface.style.removeProperty('min-width');
+      if (options.matchReferenceWidth) writeStyle(surface, 'min-width', null);
       current = null;
     },
   };

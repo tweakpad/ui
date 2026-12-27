@@ -1,9 +1,8 @@
-import { svg } from 'lit';
+import { css, svg } from 'lit';
 import { TpElement } from '../../../foundation/element.js';
 import type { FlowViewport } from '../../../foundation/flow/types.js';
 import { flowPresentation } from '../../../presentation/families/flow.js';
 import type { FlowBackground } from '../types.js';
-import { css } from 'lit';
 
 const backgroundStyles = css`
   :host {
@@ -41,6 +40,7 @@ export class TpFlowBackground extends TpElement {
   pattern: FlowBackground = 'dots';
   gap = 16;
 
+  #tile: { transform: SVGTransform; matrix: DOMMatrix } | undefined;
   #viewport: FlowViewport = { x: 0, y: 0, zoom: 1 };
   readonly #patternId = `tp-flow-pattern-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -52,25 +52,33 @@ export class TpFlowBackground extends TpElement {
   /** Called by the viewport owner once per frame; no Lit update. */
   setViewport(viewport: FlowViewport): void {
     this.#viewport = viewport;
-    const pattern = this.renderRoot?.querySelector('pattern');
-    if (pattern) this.#writePattern(pattern);
-  }
-
-  #writePattern(pattern: SVGPatternElement): void {
-    const { x, y, zoom } = this.#viewport;
-    const size = this.gap * zoom;
-    pattern.setAttribute('x', String(((x % size) + size) % size));
-    pattern.setAttribute('y', String(((y % size) + size) % size));
-    pattern.setAttribute('width', String(size));
-    pattern.setAttribute('height', String(size));
-    pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-    const scale = pattern.querySelector('g');
-    scale?.setAttribute('transform', `scale(${zoom})`);
+    const tile = this.#tile;
+    if (!tile) return;
+    // The pattern repeats in graph units. Move its coordinate system rather
+    // than resizing the SVG or rewriting cell attributes on every wheel tick.
+    const { x, y, zoom } = viewport;
+    const period = this.gap * zoom;
+    if (period > 0) {
+      const { matrix, transform } = tile;
+      matrix.a = zoom;
+      matrix.d = zoom;
+      matrix.e = x % period;
+      matrix.f = y % period;
+      transform.setMatrix(matrix);
+    }
   }
 
   protected override updated(): void {
     const pattern = this.renderRoot.querySelector('pattern');
-    if (pattern) this.#writePattern(pattern);
+    const svg = pattern?.ownerSVGElement;
+    this.#tile =
+      pattern && svg
+        ? {
+            transform: pattern.patternTransform.baseVal.initialize(svg.createSVGTransform()),
+            matrix: svg.createSVGMatrix(),
+          }
+        : undefined;
+    this.setViewport(this.#viewport);
   }
 
   protected override render() {

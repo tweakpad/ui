@@ -6,3 +6,7 @@ export const POSITIONING_PROPERTIES: ReadonlySet<string> = new Set([
   '--tp-available-height',
   '--tp-transform-origin',
 ]);
+
+/** Frequently moving surfaces can supply a private rule for their geometry.
+ * Resolve on demand because the owner's style policy can change while open. */
+export const positioningStyles = new WeakMap<HTMLElement, () => CSSStyleDeclaration>();

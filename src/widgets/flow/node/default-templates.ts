@@ -222,13 +222,26 @@ export function statusRow(context: ShapeContext): TemplateResult | typeof nothin
 
 function propertyRows(context: ShapeContext, options: { ports?: boolean } = {}): TemplateResult[] {
   const rows: TemplateResult[] = [];
+  // Keep port-only labels outside the fade. Inline editors share one layer
+  // until a labelled row needs its own trailing control.
+  let inline: TemplateResult[] = [];
+  const flush = () => {
+    if (!inline.length) return;
+    rows.push(
+      html`<div class="editor-stack">
+        <div class="skeletons" aria-hidden="true">${inline.map(() => html`<span></span>`)}</div>
+        <div class="editors">${inline}</div>
+      </div>`,
+    );
+    inline = [];
+  };
   const portByControl = new Map<string, FlowResolvedPort>();
   for (const port of context.ports) if (port.control) portByControl.set(port.control, port);
   for (const property of context.properties) {
     const port = options.ports ? portByControl.get(property.key) : undefined;
     // An inline control is the row: it shows the property's label and its value itself.
     if (INLINE_PROPERTY_CONTROLS.has(property.control)) {
-      rows.push(
+      (options.ports ? inline : rows).push(
         html`<div
           class="row field"
           part="flow-node-row"
@@ -240,6 +253,7 @@ function propertyRows(context: ShapeContext, options: { ports?: boolean } = {}):
       );
       continue;
     }
+    flush();
     rows.push(
       html`<tp-list-item
         class="row"
@@ -250,12 +264,22 @@ function propertyRows(context: ShapeContext, options: { ports?: boolean } = {}):
         data-port-direction=${port?.direction ?? nothing}
       >
         <span slot="title" class="row-label" part="flow-node-row-label">${property.label}</span>
-        <span slot="trailing" class="row-control" part="flow-node-row-control"
-          >${context.control(property.key)}</span
-        >
+        ${
+          options.ports
+            ? html`<span slot="trailing" class="editor-stack">
+                <span class="skeletons" aria-hidden="true"><span></span></span>
+                <span class="row-control" part="flow-node-row-control"
+                  >${context.control(property.key)}</span
+                >
+              </span>`
+            : html`<span slot="trailing" class="row-control" part="flow-node-row-control"
+                >${context.control(property.key)}</span
+              >`
+        }
       </tp-list-item>`,
     );
   }
+  flush();
   return rows;
 }
 
@@ -399,14 +423,11 @@ export function renderPanelShape(context: ShapeContext): TemplateResult {
       .filter((port) => port.control !== undefined && shown.has(port.control))
       .map((port) => port.id),
   );
-  const rows =
-    context.lod === 'low'
-      ? []
-      : [
-          ...portRows(context, 'output', controlled),
-          ...propertyRows(context, { ports: true }),
-          ...portRows(context, 'input', controlled),
-        ];
+  const rows = [
+    ...portRows(context, 'output', controlled),
+    ...propertyRows(context, { ports: true }),
+    ...portRows(context, 'input', controlled),
+  ];
   return html`<tp-card
       class="card panel"
       size="sm"

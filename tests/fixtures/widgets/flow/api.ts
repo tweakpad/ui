@@ -381,8 +381,8 @@ export async function assertViewport(id = 'monitor'): Promise<Report> {
   const zoomed = target.viewport.zoom;
   await target.fitViewTo({ duration: 0 });
   captured.stop();
-  const transform =
-    target.shadowRoot!.querySelector<HTMLElement>('[part~="flow-viewport"]')!.style.transform;
+  const viewport = target.shadowRoot!.querySelector<HTMLElement>('[part~="flow-viewport"]')!;
+  const transform = new DOMMatrixReadOnly(getComputedStyle(viewport).transform);
   return report(
     [
       check('setViewport applied', after.x === 10 && after.y === 20 && after.zoom === 1.5, after),
@@ -402,7 +402,14 @@ export async function assertViewport(id = 'monitor'): Promise<Report> {
         round,
       ),
       check('zoomTo clamps to limits', zoomed === 0.5, zoomed),
-      check('CSSOM transform written', transform.startsWith('translate('), transform),
+      check(
+        'CSSOM transform matches the viewport',
+        Math.abs(transform.a - target.viewport.zoom) < 0.0001 &&
+          Math.abs(transform.d - target.viewport.zoom) < 0.0001 &&
+          Math.abs(transform.e - target.viewport.x) < 0.01 &&
+          Math.abs(transform.f - target.viewport.y) < 0.01,
+        transform,
+      ),
     ],
     { before, after },
   );
@@ -767,13 +774,17 @@ export async function assertEdgeHandles(): Promise<Report> {
   await settle(monitor);
 
   // A pressed waypoint is the selected handle; Delete removes it and selects the next one.
-  monitor.updateEdge('e1', {
-    waypoints: [
-      { x: 320, y: 300 },
-      { x: 345, y: 240 },
-      { x: 365, y: 190 },
-    ],
-  });
+  monitor.model.apply([
+    {
+      type: 'edge-waypoints',
+      id: 'e1',
+      waypoints: [
+        { x: 320, y: 300 },
+        { x: 345, y: 240 },
+        { x: 365, y: 190 },
+      ],
+    },
+  ]);
   monitor.select({ nodes: [], edges: ['e1'] });
   await settle(monitor);
   await wait(100);
@@ -1215,14 +1226,24 @@ export async function assertVirtualization(count = 1000): Promise<Report> {
   await settle(target);
   await settle(target);
   const afterPan = hosts(target).length;
+  const previousDetailZoom = target.detailZoom;
+  target.detailZoom = 0.3;
   await target.setViewport({ x: 0, y: 0, zoom: 0.1 }, { duration: 0 });
   await settle(target);
-  await settle(target);
+  // The root changes level immediately. Existing hosts switch in bounded batches after motion.
+  const deadline = performance.now() + 5000;
+  // A connected node can be in its one-time measurement pass during rAF. Inspect the
+  // committed result after resize observation has returned it to its shell before paint.
+  do {
+    await frame();
+    await wait(0);
+  } while (performance.now() < deadline && hosts(target).some((host) => host.lod !== 'low'));
   const lowHosts = hosts(target).length;
   const shells = hosts(target).filter((item) =>
     item.shadowRoot?.querySelector('[part~="flow-node-shell"]'),
   ).length;
-  const lod = target.shadowRoot!.querySelector('.root')!.getAttribute('data-lod');
+  const lod = target.getAttribute('data-lod');
+  target.detailZoom = previousDetailZoom;
   await target.setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 0 });
   await settle(target);
   return report(
@@ -1232,7 +1253,7 @@ export async function assertVirtualization(count = 1000): Promise<Report> {
         visible,
       }),
       check('hosts stay bounded after a pan', afterPan <= visible + 64 + 60, afterPan),
-      check('low detail renders shells', lod === 'low' && shells === lowHosts, {
+      check('low detail renders shells', lod === 'low' && lowHosts > 0 && shells === lowHosts, {
         lod,
         shells,
         lowHosts,

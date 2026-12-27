@@ -115,8 +115,9 @@ describe('composed environment observation', () => {
     observer.disconnect();
   });
 
-  it('observes old values and checks only when a record affects the environment', () => {
+  function environment() {
     let callback: ((records: unknown[]) => void) | undefined;
+    const errors: unknown[] = [];
     const options: unknown[] = [];
     class FakeMutationObserver {
       constructor(next: (records: unknown[]) => void) {
@@ -136,6 +137,7 @@ describe('composed environment observation', () => {
     };
     const view = {
       MutationObserver: FakeMutationObserver,
+      reportError: (error: unknown) => errors.push(error),
       matchMedia: () => ({
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
@@ -157,18 +159,117 @@ describe('composed environment observation', () => {
       getRootNode: () => ({}),
       ownerDocument: { defaultView: view, documentElement: { lang: '' } },
     } as unknown as HTMLElement;
+    return {
+      owner,
+      errors,
+      options,
+      reads: () => reads,
+      style,
+      notify: (records: unknown[]) => callback!(records),
+    };
+  }
+
+  it('reports subscriber errors without skipping later subscribers on the same ancestor', () => {
+    const { owner, errors, notify, style } = environment();
+    const failure = new Error('subscriber failed');
+    let changes = 0;
+    const first = new ComposedEnvironmentObserver(owner, () => {
+      throw failure;
+    });
+    const second = new ComposedEnvironmentObserver(owner, () => changes++);
+    first.connect();
+    second.connect();
+    style.direction = 'rtl';
+    notify([record('dir', 'ltr', 'rtl')]);
+    expect(changes).toBe(1);
+    expect(errors).toEqual([failure]);
+    first.disconnect();
+    second.disconnect();
+  });
+
+  it('observes a shared ancestor once and releases subscriptions independently', () => {
+    const { owner, options, style, notify } = environment();
+    const child = () => Object.assign({}, owner, { parentNode: owner });
+    const changes = [0, 0];
+    const first = new ComposedEnvironmentObserver(child(), () => changes[0]!++);
+    const second = new ComposedEnvironmentObserver(child(), () => changes[1]!++);
+    first.connect();
+    second.connect();
+    expect(options).toHaveLength(3);
+    first.disconnect();
+    second.disconnect();
+    const next = new ComposedEnvironmentObserver(owner, () => changes[0]!++);
+    const other = new ComposedEnvironmentObserver(owner, () => changes[1]!++);
+    next.connect();
+    other.connect();
+    expect(options).toHaveLength(4);
+    style.direction = 'rtl';
+    notify([record('dir', 'ltr', 'rtl')]);
+    expect(changes).toEqual([1, 1]);
+    next.disconnect();
+    style.direction = 'ltr';
+    notify([record('dir', 'rtl', 'ltr')]);
+    expect(changes).toEqual([1, 2]);
+    other.disconnect();
+  });
+
+  it('tracks manual reassignment without reconnecting every sibling', async () => {
+    const { owner, reads, notify, style } = environment();
+    const root = Object.assign(new EventTarget(), { slotAssignment: 'manual' });
+    const slot = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      localName: 'slot',
+      getRootNode: () => root,
+      getAttribute: () => null,
+    });
+    const child = Object.assign(owner, { parentElement: { shadowRoot: root } });
+    const assign = async (assignedSlot: typeof slot | null) => {
+      Object.assign(child, { assignedSlot });
+      slot.dispatchEvent(new Event('slotchange'));
+      root.dispatchEvent(new Event('slotchange'));
+      await Promise.resolve();
+    };
+    let changed = 0;
+    const observer = new ComposedEnvironmentObserver(owner, () => void (changed += 1));
+    observer.connect();
+    await assign(slot);
+    expect(changed).toBe(1);
+    const connected = reads();
+    await assign(slot);
+    expect([changed, reads()]).toEqual([1, connected]);
+    await assign(null);
+    expect([changed, reads()]).toEqual([1, connected]);
+    await assign(slot);
+    expect([changed, reads()]).toEqual([1, connected]);
+    await assign(null);
+    style.direction = 'rtl';
+    notify([record('dir', 'ltr', 'rtl')]);
+    expect([changed, reads()]).toEqual([1, connected]);
+    await assign(slot);
+    expect([changed, reads()]).toEqual([2, connected + 1]);
+    await assign(Object.assign(new EventTarget(), { ...slot }));
+    expect(changed).toBe(3);
+    const pending = assign(null);
+    observer.disconnect();
+    await pending;
+    await assign(slot);
+    expect(changed).toBe(3);
+  });
+
+  it('observes old values and checks only when a record affects the environment', () => {
+    const { owner, options, reads, style, notify } = environment();
     let changed = 0;
     const observer = new ComposedEnvironmentObserver(owner, () => void (changed += 1));
     observer.connect();
     expect(options).toEqual([
       expect.objectContaining({ attributes: true, attributeOldValue: true }),
     ]);
-    const connected = reads;
-    callback!([record('style', null, 'user-select: none; cursor: grabbing;')]);
-    expect(reads).toBe(connected);
+    const connected = reads();
+    notify([record('style', null, 'user-select: none; cursor: grabbing;')]);
+    expect(reads()).toBe(connected);
     style.direction = 'rtl';
-    callback!([record('style', 'cursor: grabbing;', 'cursor: grabbing; direction: rtl')]);
-    expect(reads).toBe(connected + 1);
+    notify([record('style', 'cursor: grabbing;', 'cursor: grabbing; direction: rtl')]);
+    expect(reads()).toBe(connected + 1);
     expect(changed).toBe(1);
     observer.disconnect();
   });

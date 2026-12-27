@@ -239,7 +239,12 @@ import {
   serializeFlowDocument,
 } from '../../foundation/flow/model/serialization.js';
 import type { FlowConnectionPredicate } from '../../foundation/flow/model/validation.js';
-import { rectsIntersect, expandRect, snapPoint } from '../../foundation/flow/geometry.js';
+import {
+  rectsIntersect,
+  rectContains,
+  expandRect,
+  snapPoint,
+} from '../../foundation/flow/geometry.js';
 import { DEFAULT_NODE_SIZE_BY_SHAPE } from '../../foundation/flow/defaults.js';
 import {
   clampViewport,
@@ -752,11 +757,8 @@ export class TpFlow extends TpFormElement<FlowDocument> {
   minZoom = 0.1;
   /** Largest zoom factor. */
   maxZoom = 4;
-  /**
-   * Zoom below which nodes render at low detail, keeping their size, so a zoomed-out graph stays
-   * fast.
-   */
-  detailZoom = 0.3;
+  /** Zoom below which nodes show a compact body. The default of zero keeps full detail at every zoom. */
+  detailZoom = 0;
   /** Renders only the nodes and edges in view; turn it off to keep every element in the page. */
   virtualize = true;
   /** Fits the graph into view on first render. */
@@ -1121,13 +1123,17 @@ export class TpFlow extends TpFormElement<FlowDocument> {
       filter: (event) => this.#panFilter(event),
       propose: (viewport, reason, sourceEvent, animated) =>
         this.#proposeViewport(viewport, reason, sourceEvent, animated),
-      onFrame: () => this.#frameNow(),
-      onGestureStart: () => {
+      beforeTransform: (viewport) => this.#syncNodeToolbar(viewport),
+      onFrame: () => this.#viewportFrame(),
+      onGestureStart: (reason) => {
         this.#userPanned = true;
         this.#scopeFit = undefined;
-        this.#pane?.toggleAttribute('data-panning', true);
+        // The grabbing cursor belongs to a pointer drag, not wheel zoom.
+        if (reason === 'drag') this.#pane?.toggleAttribute('data-panning', true);
       },
-      onGestureEnd: () => this.#pane?.toggleAttribute('data-panning', false),
+      onGestureEnd: (reason) => {
+        if (reason === 'drag') this.#pane?.toggleAttribute('data-panning', false);
+      },
       reducedMotion: () => this.#reducedMotion(),
     });
     this.#nodeLayer = new NodeLayer({
@@ -2325,6 +2331,7 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     // The view forwards the model's events, widened by the terminals they move.
     this.#unsubscribeModel = this.#view.subscribe((event) => this.#modelChanged(event));
     this.#adoption.connect();
+    if (this.hasUpdated) this.#connectLayers();
   }
 
   override disconnectedCallback(): void {
@@ -2332,6 +2339,8 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     this.#viewportOwner.disconnect();
     this.#edgeLayer.detach();
     this.#nodeLayer.clear();
+    this.#coverage = undefined;
+    this.#framedViewport = undefined;
     this.#disposePlanner();
     this.#arbiter?.disconnect();
     this.#arbiter = undefined;
@@ -2414,6 +2423,12 @@ export class TpFlow extends TpFormElement<FlowDocument> {
 
   protected override firstUpdated(changed: PropertyValues<this>): void {
     super.firstUpdated(changed);
+    if (this.isConnected) this.#connectLayers();
+  }
+
+  // firstUpdated only runs once. Reattach the camera, resize observation and
+  // input owners whenever a mounted graph returns to the document.
+  #connectLayers(): void {
     const canvas = this.#canvas;
     if (canvas && this.#scope) {
       this.#scope.add(
@@ -2465,8 +2480,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
       changed.has('mode') ||
       changed.has('disabled') ||
       changed.has('readOnly') ||
-      changed.has('detailZoom') ||
-      changed.has('virtualize') ||
       changed.has('icons') ||
       changed.has('nodeTemplates') ||
       changed.has('propertyControls') ||
@@ -2479,6 +2492,7 @@ export class TpFlow extends TpFormElement<FlowDocument> {
       this.#edgeLayer.invalidate();
       this.#schedule();
     }
+    if (changed.has('detailZoom') || changed.has('virtualize')) this.#schedule();
     // A minimap turned on later paints its scene on the next frame, not at the next pan.
     if (changed.has('edgeTemplates') || changed.has('minimap')) this.#schedule();
   }
@@ -2555,13 +2569,14 @@ export class TpFlow extends TpFormElement<FlowDocument> {
 
   #modelChanged(event: FlowChangeEvent): void {
     if (event.origin === 'external' && !this.#userPanned) this.#fitted = false;
-    if (
-      event.origin === 'external' ||
-      event.reason === 'form-reset' ||
-      event.reason === 'programmatic'
-    )
-      this.#syncFormValue(event.document);
     if (event.origin !== 'measure') {
+      // Runtime bounds are programmatic too, but never change the serialized document.
+      if (
+        event.origin === 'external' ||
+        event.reason === 'form-reset' ||
+        event.reason === 'programmatic'
+      )
+        this.#syncFormValue(event.document);
       for (const change of event.changes)
         if (change.type === 'node-position' || change.type === 'node-size') {
           const node = this.#model.getNode(change.id);
@@ -2676,7 +2691,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     }
   }
 
-  #lastLod: FlowLod = 'high';
   /** The viewport the previous frame rendered; a different object means the view is moving. */
   #framedViewport: FlowViewport | undefined;
 
@@ -2691,12 +2705,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
 
   #viewportCommitted(): void {
     this.#viewportOwner.apply(this.viewport);
-    const lod = this.lod;
-    if (lod !== this.#lastLod) {
-      this.#lastLod = lod;
-      this.#root?.setAttribute('data-lod', lod);
-      this.#nodeLayer.rebind();
-    }
     for (const listener of this.#viewportTicks) listener();
   }
 
@@ -4195,7 +4203,33 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     return this.renderRoot.querySelector<TpFlowPalette>('tp-flow-palette.palette');
   }
 
-  /** Per-frame state of the minimap, node toolbar and edge editor (no layout reads). */
+  // Client coordinates require a pane bounds read. Do this before writing the
+  // viewport, grid and detail styles, which would otherwise force layout here.
+  #syncNodeToolbar(viewport: FlowViewport): void {
+    const toolbar = this.#toolbarElement;
+    if (toolbar) {
+      const node = this.#singleSelectedNode();
+      const rect =
+        node && (this.editable || this.#runRequests) && this.nodeToolbar !== false
+          ? this.#view.nodeRect(node.id)
+          : undefined;
+      if (rect) {
+        const origin = this.flowToScreen({ x: rect.x, y: rect.y });
+        toolbar.setAnchor({
+          x: origin.x,
+          y: origin.y,
+          width: rect.width * viewport.zoom,
+          height: rect.height * viewport.zoom,
+        });
+        if (!toolbar.open) toolbar.open = true;
+      } else if (toolbar.open || toolbar.anchor) {
+        toolbar.setAnchor(null);
+        toolbar.open = false;
+      }
+    }
+  }
+
+  /** Per-frame state of the minimap and edge editor (no layout reads). */
   #syncOverlays(viewport: FlowViewport): void {
     const model = this.#view;
     // The zoom field follows the view without re-rendering the root.
@@ -4223,27 +4257,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
         nodes,
         viewport: visibleRect(viewport, this.#size),
       });
-    }
-    const toolbar = this.#toolbarElement;
-    if (toolbar) {
-      const node = this.#singleSelectedNode();
-      const rect =
-        node && (this.editable || this.#runRequests) && this.nodeToolbar !== false
-          ? model.nodeRect(node.id)
-          : undefined;
-      if (rect) {
-        const origin = this.flowToScreen({ x: rect.x, y: rect.y });
-        toolbar.setAnchor({
-          x: origin.x,
-          y: origin.y,
-          width: rect.width * viewport.zoom,
-          height: rect.height * viewport.zoom,
-        });
-        if (!toolbar.open) toolbar.open = true;
-      } else if (toolbar.open || toolbar.anchor) {
-        toolbar.setAnchor(null);
-        toolbar.open = false;
-      }
     }
     const editor = this.#editorElement;
     if (editor) {
@@ -5015,14 +5028,15 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     });
   }
 
-  /** Feeds the previous frame's interval back into the creation cap (consecutive frames only). */
   /** Runs one more frame once the viewport has been quiet for the settle window. */
   #settleFrame(): void {
     if (this.#settleTimer || !this.#scheduler) return;
+    const delay = Math.max(0, this.#movedAt + VIEW_SETTLE_MS - performance.now());
     this.#settleTimer = this.#scheduler.timeout(() => {
       this.#settleTimer = undefined;
-      this.#schedule();
-    }, VIEW_SETTLE_MS + 16);
+      if (performance.now() - this.#movedAt < VIEW_SETTLE_MS) this.#settleFrame();
+      else this.#schedule();
+    }, delay + 1);
   }
 
   #adaptCreateCap(time: number): void {
@@ -5030,14 +5044,51 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     this.#lastFrameAt = time;
     if (!last || !this.#createdLastFrame) return;
     const interval = time - last;
-    if (interval > 200) return;
     if (interval > FRAME_SLOW_MS)
       this.#createCap = Math.max(CREATE_PER_FRAME_MIN, Math.floor(this.#createCap / 2));
     else if (interval <= FRAME_FAST_MS)
       this.#createCap = Math.min(CREATE_PER_FRAME_MAX, this.#createCap + 1);
   }
 
+  // Only the viewport owner can take this path. Model, selection, resize and template
+  // changes still run a full frame. Reuse the last overscan while it covers the screen,
+  // then release the surplus once at rest. A zoom-in and reversal inside that same
+  // region need no slot changes or new endpoint queries.
+  #coverage: FlowRect | undefined;
+  #frameLod: FlowLod | undefined;
+  #viewportFrame(): void {
+    const viewport = this.viewport;
+    const coverage = this.#coverage;
+    if (this.#framedViewport && this.lod === this.#frameLod) {
+      const visible = visibleRect(viewport, this.#size);
+      const covered = this.virtualize ? coverage && rectContains(coverage, visible) : !coverage;
+      if (covered || this.#viewportOwner.active) {
+        // Wheel bursts can deliver multiple deltas before a paint. Apply every transform,
+        // but only materialize the latest visible region once per animation frame.
+        if (!covered) this.#schedule();
+        this.#framedViewport = viewport;
+        this.#movedAt = performance.now();
+        this.#settleFrame();
+        this.#syncViewport(viewport);
+        return;
+      }
+    }
+    this.#updateLayers();
+  }
+
+  #syncViewport(viewport: FlowViewport): void {
+    this.#edgeLayer.setViewport(viewport);
+    this.#backgroundElement?.setViewport(viewport);
+    this.#syncOverlays(viewport);
+  }
+
   #frameNow(): void {
+    if (!this.hasUpdated) return;
+    this.#syncNodeToolbar(this.viewport);
+    this.#updateLayers();
+  }
+
+  #updateLayers(): void {
     if (!this.hasUpdated) return;
     if (this.#routerStale) {
       this.#routerStale = false;
@@ -5050,22 +5101,32 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     // a frame callback that runs before this frame's pan write must not count as settled.
     const now = performance.now();
     if (viewport !== this.#framedViewport) {
+      if (this.#framedViewport) this.#movedAt = now;
       this.#framedViewport = viewport;
-      this.#movedAt = now;
     }
     const moving = now - this.#movedAt < VIEW_SETTLE_MS;
     if (moving) this.#settleFrame();
+    this.#frameLod = this.lod;
+    this.#coverage = undefined;
+    let margin = 0;
     if (this.virtualize && this.#size.width > 0) {
       const visible = visibleRect(viewport, this.#size);
-      const expanded = expandRect(visible, Math.max(visible.width, visible.height) * OVERSCAN);
-      for (const id of model.nodesInRect(expanded)) wanted.add(id);
-      // Off-screen nodes are materialized a few per frame so their measurements settle edge
-      // endpoints; while the viewport is moving the budget is deferred to keep the pan smooth.
-      let budget = moving || this.lod === 'low' ? 0 : MATERIALIZE_PER_FRAME;
+      margin = Math.max(visible.width, visible.height) * OVERSCAN;
+      const expanded = expandRect(visible, margin);
+      this.#coverage = expanded;
+      // Give visible shells first use of the creation budget. Otherwise a backlog of
+      // unmeasured offscreen nodes can consume every frame before any control appears.
+      let budget = MATERIALIZE_PER_FRAME;
+      for (const id of model.nodesInRect(expanded)) {
+        wanted.add(id);
+        if (budget && this.lod === 'high' && this.#nodeLayer.hostOf(id)?.lod === 'low') budget = 0;
+      }
+      // Offscreen measurements settle edge endpoints once the viewport is quiet.
       let pending = false;
-      if (this.lod !== 'low')
+      if (!moving)
         for (const node of model.nodes) {
           if (node.hidden || wanted.has(node.id) || this.#nodeLayer.isMeasured(node.id)) continue;
+          if (this.lod === 'low' && model.definitionOf(node)?.shape !== 'panel') continue;
           if (budget === 0) {
             pending = true;
             break;
@@ -5077,26 +5138,32 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     } else {
       for (const node of model.nodes) if (!node.hidden) wanted.add(node.id);
     }
-    // Progressive detail: hosts entering while the view moves are shells, upgraded a few per
-    // frame once it settles (same box, so no layout shift).
+    // Only shapes that can represent their layout with a shell defer their body.
     const provisional = moving && this.virtualize && this.lod !== 'low';
     this.#sliceCreation(wanted, viewport, provisional);
     this.#nodeLayer.update(wanted, { provisional });
-    if (!moving && this.#nodeLayer.provisionalCount) {
-      this.#createdLastFrame += Math.min(this.#createCap, this.#nodeLayer.provisionalCount);
-      if (this.#nodeLayer.upgrade(this.#createCap)) this.#schedule();
+    // Keep mounted panels intact during navigation. Once quiet, share the creation budget
+    // with detail changes, allowing at least one even while a large zoom-out adds shells.
+    if (!moving) {
+      const { changed, pending } = this.#nodeLayer.reconcileDetail(
+        Math.max(1, this.#createCap - this.#createdLastFrame),
+      );
+      this.#createdLastFrame += changed;
+      if (pending) this.#schedule();
     }
     const visibleNodes = this.#nodeLayer.visibleIds;
     const edgeIds = new Set<string>();
-    if (this.virtualize && this.#size.width > 0) {
-      const visible = visibleRect(viewport, this.#size);
-      const expanded = expandRect(visible, Math.max(visible.width, visible.height) * OVERSCAN);
+    if (this.#coverage) {
+      const expanded = this.#coverage;
+      // A wire and its focus proxy can outlive both node hosts. Keep existing
+      // paths for one more margin so reversing a zoom doesn't rebuild them.
+      const keep = expandRect(expanded, margin);
       // Inside a group, an end on the group itself is drawn at its terminal.
       const scope = this.#scopeId;
       const inputs = scope === undefined ? undefined : flowTerminalId(scope, 'inputs');
       const outputs = scope === undefined ? undefined : flowTerminalId(scope, 'outputs');
       for (const edge of model.edges) {
-        if (edge.hidden) continue;
+        if (!this.#readyEdge(edge)) continue;
         if (
           visibleNodes.has(edge.source === scope ? inputs! : edge.source) ||
           visibleNodes.has(edge.target === scope ? outputs! : edge.target)
@@ -5104,10 +5171,11 @@ export class TpFlow extends TpFormElement<FlowDocument> {
           edgeIds.add(edge.id);
           continue;
         }
-        const bbox = this.#edgeLayer.bboxOf(edge.id) ?? this.#edgeBounds(edge);
-        if (bbox && rectsIntersect(bbox, expanded)) edgeIds.add(edge.id);
+        const cached = this.#edgeLayer.bboxOf(edge.id);
+        const bbox = cached ?? this.#edgeBounds(edge);
+        if (bbox && rectsIntersect(bbox, cached ? keep : expanded)) edgeIds.add(edge.id);
       }
-    } else for (const edge of model.edges) if (!edge.hidden) edgeIds.add(edge.id);
+    } else for (const edge of model.edges) if (this.#readyEdge(edge)) edgeIds.add(edge.id);
     // Routing and then nudging run in budgeted slices; a frame with no dirty edge can still owe
     // the rest of a nudge.
     if (this.#planner?.pending) {
@@ -5132,13 +5200,11 @@ export class TpFlow extends TpFormElement<FlowDocument> {
       void this.fitViewTo({ reason: fit.reason });
     }
     this.#edgeLayer.update(edgeIds);
-    this.#edgeLayer.setViewport(viewport);
-    this.#backgroundElement?.setViewport(viewport);
-    this.#syncOverlays(viewport);
+    this.#syncViewport(viewport);
     const root = this.#root;
     if (root) {
       const lod = this.lod;
-      if (root.getAttribute('data-lod') !== lod) root.setAttribute('data-lod', lod);
+      if (this.getAttribute('data-lod') !== lod) this.setAttribute('data-lod', lod);
       const empty = this.#model.nodes.length === 0;
       if (root.hasAttribute('data-empty') !== empty) root.toggleAttribute('data-empty', empty);
     }
@@ -5155,10 +5221,12 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     for (const id of wanted) if (!this.#nodeLayer.hostOf(id)) fresh.push(id);
     // Shells are cheaper to render, but a brand-new element still costs its construction:
     // they get a larger share of the same adaptive cap, not a flat allowance.
-    const cap =
-      this.lod === 'low' || shells
-        ? Math.min(CREATE_SHELLS_PER_FRAME, this.#createCap * 2)
-        : this.#createCap;
+    const onlyShells =
+      (this.lod === 'low' || shells) &&
+      fresh.every((id) => this.#view.definitionOf(id)?.shape !== 'panel');
+    const cap = onlyShells
+      ? Math.min(CREATE_SHELLS_PER_FRAME, this.#createCap * 2)
+      : this.#createCap;
     this.#createdLastFrame = Math.min(fresh.length, cap);
     if (fresh.length <= cap) return;
     const center = {
@@ -5175,6 +5243,16 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     const ranked = fresh.map((id) => [id, distance(id)] as const).sort((a, b) => a[1] - b[1]);
     for (let index = cap; index < ranked.length; index += 1) wanted.delete(ranked[index]![0]);
     this.#schedule();
+  }
+
+  // Panels attach wires to rows. The model's evenly spaced fallback ports are useful
+  // to layout but would give the renderer a different path on each endpoint's first paint.
+  #readyEdge(edge: FlowEdge): boolean {
+    return !edge.hidden && !this.#awaitingPanel(edge.source) && !this.#awaitingPanel(edge.target);
+  }
+
+  #awaitingPanel(id: string): boolean {
+    return !this.#nodeLayer.isMeasured(id) && this.#view.definitionOf(id)?.shape === 'panel';
   }
 
   #edgeBounds(edge: FlowEdge): FlowRect | undefined {
@@ -5292,7 +5370,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
     host.accessibleName = this.#nodeAriaLabel(node, definition);
     host.selected = this.selection.nodes.includes(node.id);
     host.focused = this.#focusedNode === node.id;
-    host.lod = this.#nodeLayer.lodOf(node.id);
     host.editable = this.editable;
     host.connectable = this.editable && node.connectable !== false;
     host.disabled = this.effectiveDisabled;
@@ -6706,7 +6783,6 @@ export class TpFlow extends TpFormElement<FlowDocument> {
           'data-palette': this.palette === 'sidebar' && this.paletteOpen,
           'data-placing': Boolean(this.#placing),
           'data-running': Boolean(this.#runState && this.#runState.status !== 'idle'),
-          'data-lod': this.lod,
         },
         content: html`
           ${this.#renderHeader()} ${this.#renderPalette()} ${this.#renderCanvas()}

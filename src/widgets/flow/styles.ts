@@ -1,4 +1,6 @@
 import { css } from 'lit';
+import { registerProperty } from '../../foundation/register-property.js';
+import { transitionCss } from '../../presentation/motion.js';
 
 /**
  * Structure only: layer stacking, containment, geometry and hit targets. Appearance is the
@@ -194,7 +196,7 @@ export const flowStyles = css`
 
   /* Every panel spans the pane inside its margin, so built-in panels can cap their own extent and
      a percentage of the panel is the pane's free extent; only their children take pointer events.
-     Positions are \`block-inline\` pairs. */
+     Positions are \\\`block-inline\\\` pairs. */
   .panel {
     position: absolute;
     inset: 0;
@@ -273,12 +275,6 @@ export const flowStyles = css`
     white-space: nowrap;
   }
 
-  /* Low detail: the node body is hidden without changing the host box. */
-  .root[data-lod='low'] tp-flow-node::part(flow-node-body),
-  .root[data-lod='low'] ::slotted(tp-flow-node)::part(flow-node-body) {
-    visibility: hidden;
-  }
-
   /* The sidebars float over the canvas, inset by the panel margin: the node library at the inline
      start, the inspector at the inline end. The canvas keeps its size, so neither moves anything
      under the pointer. */
@@ -334,6 +330,15 @@ export const flowStyles = css`
   }
 `;
 
+// Animate a local number so the zoom transform doesn't also promote and
+// rerasterize a separate compositor surface for every editor in the graph.
+registerProperty({
+  name: '--_tp-flow-editor-opacity',
+  syntax: '<number>',
+  inherits: false,
+  initialValue: '1',
+});
+
 /** Node host structure: an absolutely positioned box whose content is the shape template. */
 export const flowNodeStyles = css`
   :host {
@@ -346,6 +351,19 @@ export const flowNodeStyles = css`
     outline: none;
   }
 
+  /* Let hit testing skip a panel's whole control tree outside its bounds.
+     The outer ports, resize targets and focus rings extend past the card. */
+  :host([data-panel-layout]) {
+    clip-path: inset(
+      calc(
+        -2 *
+          var(--_tp-flow-port-size, var(--tp-space-4)) - var(--tp-ring-width) - var(
+            --tp-ring-offset
+          )
+      )
+    );
+  }
+
   .host {
     position: relative;
     display: block;
@@ -356,7 +374,7 @@ export const flowNodeStyles = css`
      bottom and end border strips sit on the frame's edges; at low detail every node fills the box
      the layer sizes from its last measurement, so the shell meets the ports on its edges. */
   .host[data-shape='group']:not([data-collapsed]),
-  .host[data-lod='low'] {
+  :host([data-lod='low']) .host {
     block-size: 100%;
   }
 
@@ -412,7 +430,7 @@ export const flowNodeStyles = css`
     min-inline-size: 0;
   }
 
-  /* Low detail shell: fills the host box the layer sized; the title strip is its only content. */
+  /* The compact shell fills the box sized by the layer. */
   .shell {
     box-sizing: border-box;
     display: flex;
@@ -514,6 +532,57 @@ export const flowNodeStyles = css`
   .panel .row-control {
     inline-size: calc(var(--_tp-flow-node-width, calc(var(--tp-spacing) * 60)) * 0.55);
     max-inline-size: 100%;
+  }
+
+  .editor-stack {
+    position: relative;
+    display: grid;
+    min-inline-size: 0;
+    gap: inherit;
+  }
+
+  /* This decoration never contributes to the layout or intercepts an edit. */
+  .skeletons {
+    --_tp-flow-editor-opacity: 1;
+
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-auto-rows: 1fr;
+    gap: inherit;
+    pointer-events: none;
+    opacity: calc(1 - var(--_tp-flow-editor-opacity));
+    transition: ${transitionCss(['--_tp-flow-editor-opacity'], 'normal')};
+  }
+
+  .editors {
+    display: grid;
+    min-inline-size: 0;
+    gap: inherit;
+  }
+
+  /* Paint the live controls through the last frame of a departure. Discrete
+     content visibility skips layout only at the end and restores it at the
+     start of a reveal. Reversals continue from the current opacity. */
+  .panel :is(.editors, .row-control) {
+    --_tp-flow-editor-opacity: 1;
+
+    opacity: var(--_tp-flow-editor-opacity);
+    transition: ${transitionCss(['--_tp-flow-editor-opacity', 'content-visibility', 'visibility'], 'normal')};
+    transition-behavior: allow-discrete;
+  }
+
+  :host([data-overview]) .panel :is(.editors, .row-control, .skeletons) {
+    --_tp-flow-editor-opacity: 0;
+  }
+
+  /* Cold panels still lay out at their natural height before we skip the band. */
+  :host([data-overview]) .panel :is(.editors, .row-control):not(.sized) {
+    visibility: hidden;
+  }
+
+  :host([data-overview]) .panel :is(.editors, .row-control).sized {
+    content-visibility: hidden;
   }
 
   /* The panel header tint is a recipe value bridged into the composed Card. */

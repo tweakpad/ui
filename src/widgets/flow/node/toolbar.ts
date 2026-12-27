@@ -1,5 +1,10 @@
 import { css, html, type PropertyValues } from 'lit';
 import { ContextualToolbarController } from '../../../foundation/contextual-toolbar.js';
+import {
+  POSITIONING_PROPERTIES,
+  positioningStyles,
+} from '../../../foundation/positioning-properties.js';
+import { ViewportStyle } from '../viewport-style.js';
 import { TpElement } from '../../../foundation/element.js';
 import {
   rect,
@@ -75,6 +80,7 @@ export class TpFlowNodeToolbar extends TpElement {
 
   #anchor: Rect | null = null;
   #contextual: ContextualToolbarController | undefined;
+  #geometry: ViewportStyle | undefined;
   /** One stable virtual anchor over the node's latest client rect. */
   readonly #virtualAnchor: VirtualAnchor = {
     getBoundingRectangle: () => this.#anchor ?? rect(0, 0, 0, 0),
@@ -124,6 +130,22 @@ export class TpFlowNodeToolbar extends TpElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (
+      this.presentationOwner?.localName === 'tp-flow' &&
+      this.classList.contains('node-toolbar')
+    ) {
+      const geometry = new ViewportStyle('tp-flow-node-toolbar.node-toolbar', [
+        'position',
+        'left',
+        'right',
+        'top',
+        'bottom',
+        'translate',
+        ...POSITIONING_PROPERTIES,
+      ]);
+      this.#geometry = geometry;
+      positioningStyles.set(this, () => geometry.for(this));
+    }
     // A reconnected toolbar builds its contextual owner again at its next update.
     if (this.hasUpdated) this.requestUpdate();
   }
@@ -131,6 +153,9 @@ export class TpFlowNodeToolbar extends TpElement {
   override disconnectedCallback(): void {
     this.#contextual?.dispose();
     this.#contextual = undefined;
+    positioningStyles.delete(this);
+    this.#geometry?.disconnect();
+    this.#geometry = undefined;
     this.#items.clear();
     for (const release of this.#parts.values()) release();
     this.#parts.clear();

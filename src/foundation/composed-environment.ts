@@ -61,47 +61,113 @@ export function affectsEnvironment(
   return false;
 }
 
+// One registration per inherited element, regardless of the number of controls below it.
+// In particular, a moving surface pays for one style diff before any subscriber is notified.
+const inheritedAttributes = new WeakMap<
+  Element,
+  {
+    observer: MutationObserver;
+    subscribers: Set<() => void>;
+  }
+>();
+
+function observeAttributes(
+  element: Element,
+  view: Window & typeof globalThis,
+  check: () => void,
+): () => void {
+  let entry = inheritedAttributes.get(element);
+  if (!entry) {
+    const subscribers = new Set<() => void>();
+    const observer = new view.MutationObserver((records) => {
+      if (!records.some(affectsEnvironment)) return;
+      for (const notify of [...subscribers]) {
+        try {
+          notify();
+        } catch (error) {
+          // Preserve the error isolation of independent MutationObservers.
+          view.reportError(error);
+        }
+      }
+    });
+    observer.observe(element, {
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: [
+        'dir',
+        'lang',
+        'motion-policy',
+        'class',
+        'style',
+        'slot',
+        'data-theme',
+        'density',
+        'appearance',
+      ],
+    });
+    entry = { observer, subscribers };
+    inheritedAttributes.set(element, entry);
+  }
+  entry.subscribers.add(check);
+  return () => {
+    entry.subscribers.delete(check);
+    if (!entry.subscribers.size) {
+      entry.observer.disconnect();
+      inheritedAttributes.delete(element);
+    }
+  };
+}
+
 /**
  * Observe a component's composed inheritance chain, not unrelated page mutations: its direction,
  * writing mode, color scheme, language, motion policy and theme tokens.
  */
 export class ComposedEnvironmentObserver {
-  #observer: MutationObserver | null = null;
-  #slots: HTMLSlotElement[] = [];
+  #cleanups: (() => void)[] = [];
   #media: MediaQueryList[] = [];
+  #manual: Element[] = [];
+  #stale = false;
   #signature = '';
   constructor(
     private owner: HTMLElement,
     private changed: () => void,
+    // Components that consume only a subset need not enumerate all inherited theme tokens.
+    private signature?: () => string,
   ) {}
   connect(): void {
     this.disconnect();
     const view = this.owner.ownerDocument.defaultView;
     if (!view) return;
-    this.#observer = new view.MutationObserver((records) => {
-      if (records.some(affectsEnvironment)) this.#check();
-    });
     for (let node: Node | null = this.owner; node; node = composedParent(node)) {
       if (node.nodeType !== 1) continue;
-      this.#observer.observe(node, {
-        attributes: true,
-        attributeOldValue: true,
-        attributeFilter: [
-          'dir',
-          'lang',
-          'motion-policy',
-          'class',
-          'style',
-          'slot',
-          'data-theme',
-          'density',
-          'appearance',
-        ],
-      });
-      if ((node as Element).localName === 'slot') {
-        const slot = node as HTMLSlotElement;
-        slot.addEventListener('slotchange', this.#reconnect);
-        this.#slots.push(slot);
+      const element = node as Element;
+      this.#cleanups.push(observeAttributes(element, view, this.#check));
+      const root = element.parentElement?.shadowRoot;
+      if (root?.slotAssignment === 'manual') {
+        // A virtualized child stays connected. Keep its subscriptions while unassigned
+        // so returning to the same slot costs nothing unless an ancestor actually changed.
+        // Listen on the root to see assignment to a different slot as well.
+        this.#manual.push(element);
+        const slot = element.assignedSlot;
+        const connection = this.#cleanups;
+        const checkAssignment = () => {
+          if (!element.assignedSlot || (element.assignedSlot === slot && !this.#stale)) return;
+          queueMicrotask(() => {
+            if (this.#cleanups !== connection || !element.assignedSlot) return;
+            if (element.assignedSlot !== slot) this.#reconnect();
+            else if (this.#stale) this.#check();
+          });
+        };
+        root.addEventListener('slotchange', checkAssignment);
+        this.#cleanups.push(() => root.removeEventListener('slotchange', checkAssignment));
+        if (!slot) return;
+      }
+      if (
+        element.localName === 'slot' &&
+        (element.getRootNode() as ShadowRoot).slotAssignment !== 'manual'
+      ) {
+        element.addEventListener('slotchange', this.#reconnect);
+        this.#cleanups.push(() => element.removeEventListener('slotchange', this.#reconnect));
       }
     }
     for (const query of ['(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)']) {
@@ -112,6 +178,7 @@ export class ComposedEnvironmentObserver {
     this.#signature = this.#read();
   }
   #read(): string {
+    if (this.signature) return this.signature();
     const style = this.owner.ownerDocument.defaultView!.getComputedStyle(this.owner);
     const tokens = themeTokens(style);
     // A surface's geometry, which its descendants inherit, is not part of their environment.
@@ -127,6 +194,8 @@ export class ComposedEnvironmentObserver {
   }
   #check = (): void => {
     if (!this.owner.isConnected) return;
+    this.#stale = this.#manual.some((child) => !child.assignedSlot);
+    if (this.#stale) return;
     const next = this.#read();
     if (next === this.#signature) return;
     this.#signature = next;
@@ -137,10 +206,10 @@ export class ComposedEnvironmentObserver {
     this.changed();
   };
   disconnect(): void {
-    this.#observer?.disconnect();
-    this.#observer = null;
-    for (const slot of this.#slots) slot.removeEventListener('slotchange', this.#reconnect);
-    this.#slots = [];
+    for (const cleanup of this.#cleanups) cleanup();
+    this.#cleanups = [];
+    this.#manual = [];
+    this.#stale = false;
     for (const media of this.#media) media.removeEventListener('change', this.#check);
     this.#media = [];
   }

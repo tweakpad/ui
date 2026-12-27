@@ -86,3 +86,44 @@ minimap itself and requires changed canvas pixels after a viewport change. Paren
 Flow reconnection and nonzero canvas dimensions are insufficient substitutes.
 This failed on baseline before the minimap lifecycle fix. It must pass after the fix,
 including repeated reconnection of the same element.
+
+## Dense authored zoom (#62)
+
+On a fresh foreground fixture after bootstrap, run the following through DevTools MCP
+`evaluate_script` without CPU throttling. Repeat under a performance trace for attribution.
+
+```js
+async () => (await import('./zoom.ts')).benchmarkZoom()
+```
+
+On the same page, run `async () => (await import('./zoom.ts')).checkCamera()`.
+It checks grid coverage and phase for every background, selected-node toolbar placement,
+wheel input after reconnect and stylesheet cleanup.
+
+The 900 × 700 graph starts at 20% with 90 panels, 225 default inline sliders with inherited direction
+and 137 authored Bézier edges. Check the first wire shown on every frame while panels mount. Both endpoints must
+already be measured. Every path must keep its first geometry throughout the run and after settling,
+including after culling and re-entry. Expect zero measurement changes and 137 restored paths.
+The connected test also sends two 96-event synthetic wheel streams at the hit-tested element.
+Check frame gaps, slot changes, and return to the initial zoom. These exercise the wheel handler
+and latch but do not simulate native scrolling or input delivery delays.
+
+Full detail is the default (detailZoom 0), with virtualization on. The fifth run combines
+virtualization and opt-in detail changes. For the issue's original four
+edge-free timings run `benchmarkZoom(false)` on the same module.
+
+Compare each changed run to its preceding full-detail baseline over 128 moves from 20% to
+100% and back. Inspect p95, worst gap and count over 33.3 ms in addition to slot changes.
+A reversal within the rendered area can reuse all assignments. A sustained change in view should still cull and restore hosts. Neither slot changes nor crossing 45%
+should stall the whole graph. Timings vary by machine. Outside the timed loop the helper
+requires all authored hosts and the same 225 editors throughout the last detail change.
+The compact view must show one decorative skeleton per hidden field. Returning to full
+detail must make all editors available on the first frame with zero host bounds reads.
+Check both directions and a mid-fade reversal. Unless motion is reduced, all editor groups
+must pass through intermediate opacity values together while their contents still paint.
+The skeleton layer must crossfade with the editors and match the measured row heights.
+The outer halves of the ports must remain clickable. Zooming to 100% must cull nodes without
+discarding nearby paths. Panning far away must release the wires. Returning must restore
+their geometry without rewriting unchanged port offsets. A 41.5 px editor must retain its
+height and the next port position at both levels. A separate row resize must move the
+connected input by 15 units even with the host height fixed.

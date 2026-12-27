@@ -364,6 +364,12 @@ export class TpFlowControls extends TpElement {
     super.disconnectedCallback();
   }
 
+  protected override shouldUpdate(changed: PropertyValues<this>): boolean {
+    // Keep zoom current for later action changes without rendering a bar with no zoom field.
+    if (changed.size === 1 && changed.has('zoom') && !this.actions.includes('zoom')) return false;
+    return super.shouldUpdate(changed);
+  }
+
   protected override willUpdate(changed: PropertyValues<this>): void {
     super.willUpdate(changed);
     if (changed.has('runState')) this.#seek = undefined;
@@ -371,6 +377,8 @@ export class TpFlowControls extends TpElement {
 
   protected override updated(changed: PropertyValues<this>): void {
     super.updated(changed);
+    // A percentage change cannot change toolbar membership or keyboard navigation.
+    if (changed.size === 1 && changed.has('zoom') && this.#toolbar) return;
     const root = this.renderRoot.querySelector<HTMLElement>('.controls');
     if (root && !this.#toolbar) this.#toolbar = new ToolbarController(root, {});
     this.#toolbar?.update({ orientation: this.orientation, disabled: this.disabled });

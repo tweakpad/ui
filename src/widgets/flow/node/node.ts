@@ -1,5 +1,7 @@
 import { html, nothing, type PropertyValues, type TemplateResult } from 'lit';
+import { stableMeasurement } from '../measurement.js';
 import { TpElement } from '../../../foundation/element.js';
+import { observeResize } from '../../../foundation/observation.js';
 import { CleanupScope } from '../../../foundation/services.js';
 import { containNestedEvents } from '../../../foundation/nested-events.js';
 import {
@@ -352,11 +354,18 @@ export class TpFlowNode extends TpElement {
 
   /** Ports' boxes relative to the host box in flow units (the layer supplies the zoom). */
   measurePorts(zoom: number): FlowPortGeometry[] {
-    // The caller is measuring: positioning must not announce a move that re-enters it.
-    this.#positionRowPorts(false);
     const hostRect = this.getBoundingClientRect();
     const result: FlowPortGeometry[] = [];
     const scale = zoom || 1;
+    this.#positionRowPorts(hostRect, scale);
+    // The host and its rows share a resize delivery. A host measurement has
+    // already sampled all rows, including on first mount and slot re-entry.
+    if (this.#rows.size && !this.#measuredRows) {
+      this.#measuredRows = true;
+      queueMicrotask(() => {
+        this.#measuredRows = false;
+      });
+    }
     for (const port of this.renderRoot.querySelectorAll<TpFlowPort>('tp-flow-port')) {
       const button = port.button;
       if (!button) continue;
@@ -387,10 +396,13 @@ export class TpFlowNode extends TpElement {
     this.renderRoot.addEventListener(NODE_RESIZE, this.#relayResize);
     this.setAttribute('exportparts', EXPORTED_PARTS.join(', '));
     if (!this.hasAttribute('role')) this.setAttribute('role', 'group');
+    if (this.hasUpdated) this.#syncRows();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    for (const release of this.#rows.values()) release();
+    this.#rows.clear();
     for (const binding of this.#numberFields.values()) this.#disposeNumber(binding);
     this.#numberFields.clear();
   }
@@ -410,6 +422,7 @@ export class TpFlowNode extends TpElement {
           ? groupAccessibleName(name, this.collapsed, this.memberCount, this.strings)
           : name,
     );
+    if (this.getAttribute('data-lod') !== this.lod) this.setAttribute('data-lod', this.lod);
     this.toggleAttribute('data-collapsed', this.#group && this.collapsed);
     if (this.terminal) this.dataset['terminal'] = this.terminal;
     else delete this.dataset['terminal'];
@@ -418,6 +431,10 @@ export class TpFlowNode extends TpElement {
     this.toggleAttribute('data-dragging', this.dragging);
     this.toggleAttribute('data-focused', this.focused);
     this.dataset['shape'] = this.shape;
+    this.toggleAttribute(
+      'data-panel-layout',
+      this.shape === 'panel' && !this.template && !this.terminal && !this.#slotted,
+    );
     if (this.status) this.dataset['status'] = this.status.status;
     else delete this.dataset['status'];
     const problem = problemSeverity(this.issues, this.status);
@@ -425,61 +442,112 @@ export class TpFlowNode extends TpElement {
     else delete this.dataset['problem'];
     this.#syncNumberFields();
     this.#syncComposition();
-    this.#positionRowPorts();
+    this.#syncRows();
   }
 
-  /**
-   * Panel rows own their ports' vertical position: align each side port with its row. With
-   * `notify`, a moved port announces `NODE_PORTS_MOVED` so the layer re-measures; the method is
-   * never re-entered from that path.
-   */
-  #positionRowPorts(notify = true): void {
-    if (this.#positioningRows) return;
-    const groups = this.renderRoot.querySelectorAll<HTMLElement>('.ports[data-rows]');
-    if (!groups.length) return;
-    this.#positioningRows = true;
-    try {
-      this.#alignRowPorts(groups, notify);
-    } finally {
-      this.#positioningRows = false;
+  // A fixed-size panel can move a port without changing the host box. Observe the rows
+  // that determine the anchor positions. Zoom transforms do not change their layout size.
+  readonly #rows = new Map<Element, () => void>();
+  #rowPorts = '';
+  #pendingRows = false;
+  #measuredRows = false;
+
+  #syncRows(): void {
+    const panel = this.renderRoot.querySelector('.panel .body.rows');
+    if (!panel && !this.#rows.size) return;
+    const rows = new Set(
+      panel
+        ? this.renderRoot.querySelectorAll(
+            '.header, .body.rows, .rows > .row, .rows .row-control, .editor-stack > .editors, .editors > .field',
+          )
+        : [],
+    );
+    for (const [row, release] of this.#rows) {
+      if (rows.has(row)) continue;
+      release();
+      this.#rows.delete(row);
     }
+    for (const row of rows) {
+      if (!this.#rows.has(row)) this.#rows.set(row, observeResize(row, this.#rowsChanged));
+    }
+    // Lit can reuse the same rows for a different order of equally sized ports.
+    const ports = JSON.stringify([...rows].map((row) => row.getAttribute('data-port-id')));
+    if (this.#rowPorts && ports !== this.#rowPorts) this.#rowsChanged();
+    this.#rowPorts = ports;
   }
-  #positioningRows = false;
 
-  #alignRowPorts(groups: NodeListOf<HTMLElement>, notify: boolean): void {
-    const hostRect = this.getBoundingClientRect();
-    const scale = hostRect.height ? this.offsetHeight / hostRect.height : 1;
-    let moved = false;
-    let pending = false;
-    for (const group of groups)
-      for (const port of group.querySelectorAll<HTMLElement>('tp-flow-port')) {
-        const id = port.getAttribute('port-id');
-        const row = id
-          ? this.renderRoot.querySelector<HTMLElement>(`[data-port-id="${CSS.escape(id)}"]`)
-          : null;
-        if (!row) continue;
-        const rect = row.getBoundingClientRect();
-        if (!rect.height || !hostRect.height) {
-          // The composed card has not laid out its rows yet; try again next frame.
-          pending = true;
-          continue;
-        }
-        const top = `${(rect.top - hostRect.top + rect.height / 2) * scale}px`;
-        if (port.style.insetBlockStart !== top) {
-          port.style.insetBlockStart = top;
-          moved = true;
+  // Equal-height fields share the default grid tracks. Only custom heights
+  // need explicit tracks. Use the existing resize delivery, never a layout read.
+  readonly #fieldHeights = new WeakMap<Element, number>();
+
+  #syncSkeletons(editors: Element): void {
+    const layer = editors.previousElementSibling as HTMLElement | null;
+    if (!layer) return;
+    const heights = Array.from(editors.children, (row) => this.#fieldHeights.get(row));
+    if (heights.includes(undefined)) return;
+    const tracks = heights.every((size) => size === heights[0])
+      ? ''
+      : heights.map((size) => `${size}px`).join(' ');
+    if (layer.style.gridTemplateRows !== tracks) layer.style.gridTemplateRows = tracks;
+  }
+
+  readonly #rowsChanged = (entry?: ResizeObserverEntry): void => {
+    if (entry?.target.matches('.editors > .field')) {
+      const height = entry.borderBoxSize[0]?.blockSize;
+      if (height && this.#fieldHeights.get(entry.target) !== height) {
+        this.#fieldHeights.set(entry.target, height);
+        this.#syncSkeletons(entry.target.parentElement!);
+      }
+    }
+    // Reserve the editor's own unscaled content box. A theme or custom renderer
+    // can give every row a different height. Never learn zero from an unassigned slot.
+    if (entry && entry.target.matches('.editors, .row-control')) {
+      const editor = entry.target as HTMLElement;
+      const size = entry.contentBoxSize[0]?.blockSize;
+      if (
+        size &&
+        'contentVisibility' in editor.style &&
+        'containIntrinsicBlockSize' in editor.style
+      ) {
+        const value = `${size}px`;
+        if (editor.style.containIntrinsicBlockSize !== value) {
+          editor.style.containIntrinsicBlockSize = value;
+          editor.classList.add('sized');
         }
       }
-    if (pending && !this.#rowsRetry) {
-      this.#rowsRetry = true;
-      requestAnimationFrame(() => {
-        this.#rowsRetry = false;
-        if (this.isConnected) this.#positionRowPorts();
-      });
+      if (editor.classList.contains('row-control')) return;
+      this.#syncSkeletons(editor);
     }
-    if (moved && notify) this.emit(NODE_PORTS_MOVED, { nodeId: this.nodeId }, { composed: false });
+    if (this.#pendingRows || this.#measuredRows) return;
+    this.#pendingRows = true;
+    queueMicrotask(() => {
+      this.#pendingRows = false;
+      if (this.isConnected && this.node && !this.#measuredRows)
+        this.emit(NODE_PORTS_MOVED, { nodeId: this.nodeId }, { composed: false });
+    });
+  };
+
+  #positionRowPorts(host: DOMRect, zoom: number): void {
+    if (!host.height) return;
+    const positions: [TpFlowPort, number][] = [];
+    for (const port of this.renderRoot.querySelectorAll<TpFlowPort>(
+      '.ports[data-rows] tp-flow-port',
+    )) {
+      const row = this.renderRoot.querySelector<HTMLElement>(
+        `[data-port-id="${CSS.escape(port.portId)}"]`,
+      );
+      if (!row) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.height) positions.push([port, (rect.top - host.top + rect.height / 2) / zoom]);
+    }
+    // Read all row centers before writing any port. Never alternate layout reads and writes.
+    for (const [port, top] of positions) {
+      // CSSOM rounds fractional pixels. Comparing text would move the very same
+      // port on every zoom or re-entry and force layout for the next host.
+      const previous = Number.parseFloat(port.style.insetBlockStart);
+      if (stableMeasurement(top, previous) !== previous) port.style.insetBlockStart = `${top}px`;
+    }
   }
-  #rowsRetry = false;
 
   // ---- nested events ---------------------------------------------------------------------------
 
@@ -749,6 +817,9 @@ export class TpFlowNode extends TpElement {
 
   protected override render() {
     const node = this.node;
+    // An authored child connects before its definition is adopted. Wait for binding
+    // instead of constructing a temporary default card for every unassigned child.
+    if (!node && this.parentElement?.localName === 'tp-flow') return nothing;
     const definition = this.definition;
     const icon = definition?.icon ? this.icons[definition.icon] : undefined;
     // The body holds the properties the schema places on the node; the rest live in the inspector.
@@ -785,7 +856,7 @@ export class TpFlowNode extends TpElement {
       addPort: this.#addTerminalPort,
     };
     // A terminal is a card of the view, never a templated document node, and shrinks to the
-    // low-detail shell like the panel shape; a collapsed group does too, as one node. An expanded
+    // low-detail shell; a collapsed group does too, as one node. An expanded
     // group keeps its frame at every detail.
     const body = this.terminal
       ? this.lod === 'low'
@@ -803,12 +874,12 @@ export class TpFlowNode extends TpElement {
               html`${this.ports.filter((port) => port.geometry.side === side && !port.hidden).map((port) => this.#renderPort(port))}`,
             control: this.#renderControl,
           })}${slot}`
-        : this.lod === 'low' && (shape !== 'group' || this.collapsed)
-          ? renderShellShape(context, shape)
-          : shape === 'compact'
-            ? renderCompactShape(context)
-            : shape === 'panel'
-              ? renderPanelShape(context)
+        : shape === 'panel'
+          ? renderPanelShape(context)
+          : this.lod === 'low' && (shape !== 'group' || this.collapsed)
+            ? renderShellShape(context, shape)
+            : shape === 'compact'
+              ? renderCompactShape(context)
               : shape === 'group'
                 ? this.collapsed
                   ? renderCollapsedGroupShape(group)
@@ -841,7 +912,6 @@ export class TpFlowNode extends TpElement {
           'data-status': this.status?.status,
           'data-problem': problemSeverity(this.issues, this.status),
           'data-warnings': Boolean(this.status?.warnings?.length),
-          'data-lod': this.lod,
           'data-pinned': Boolean(node?.pinned),
           'data-parent': Boolean(node?.parentId),
           'data-collapsed': this.#group && this.collapsed,

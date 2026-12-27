@@ -122,7 +122,8 @@ export const sliderStyles = css`
   /* Ticks center on their value with the Thumb's geometry; they never take pointer input. */
   .tick {
     position: absolute;
-    translate: -50% -50%;
+    justify-self: unsafe center;
+    translate: 0 -50%;
     pointer-events: none;
   }
 

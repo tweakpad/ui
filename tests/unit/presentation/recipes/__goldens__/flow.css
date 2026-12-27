@@ -73,6 +73,7 @@
 /* flow-node-description */
 &{font-size:var(--tp-text-xs);color:var(--tp-muted-foreground)}
 /* flow-node-body */
+& .skeletons > span{background:var(--tp-muted);border-radius:var(--tp-radius-md)}
 /* flow-node-row */
 &{font-size:var(--tp-text-xs)}
 /* flow-node-row-label */

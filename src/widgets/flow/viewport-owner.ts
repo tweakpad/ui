@@ -3,6 +3,7 @@ import {
   type PanZoomPolicy,
   type PanZoomReason,
 } from '../../foundation/pan-zoom.js';
+import { ViewportStyle } from './viewport-style.js';
 import { frameLoopFor } from '../../foundation/frame-loop.js';
 import { resolveMotionTiming } from '../../foundation/motion.js';
 import { parseEasing } from '../../foundation/motion-easing.js';
@@ -26,6 +27,8 @@ export interface ViewportOwnerOptions {
     sourceEvent: Event | null,
     animated: boolean,
   ) => boolean;
+  /** Place an active node toolbar before changing any camera styles. */
+  beforeTransform: (viewport: FlowViewport) => void;
   /** Called after the transform was written, once per frame at most. */
   onFrame: () => void;
   onGestureStart?: (reason: PanZoomReason) => void;
@@ -48,6 +51,7 @@ const REASONS: Record<PanZoomReason, ChangeReason> = {
 export class ViewportOwner {
   readonly #options: ViewportOwnerOptions;
   #controller: PanZoomController | undefined;
+  readonly #camera = new ViewportStyle('.viewport', ['transform']);
   #applied: FlowViewport | undefined;
   #programmaticReason: ChangeReason | undefined;
   #animating = false;
@@ -101,14 +105,17 @@ export class ViewportOwner {
   disconnect(): void {
     this.#controller?.disconnect();
     this.#controller = undefined;
+    this.#camera.disconnect();
     this.#applied = undefined;
   }
 
   /** Writes the viewport transform (CSSOM) and runs the per-frame work. */
   apply(viewport: FlowViewport): void {
+    this.#options.beforeTransform(viewport);
     const target = this.#options.transformTarget();
     if (target)
-      target.style.transform = `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`;
+      this.#camera.for(target).transform =
+        `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`;
     this.#applied = viewport;
     this.#options.onFrame();
   }

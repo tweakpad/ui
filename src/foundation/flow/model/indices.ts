@@ -205,7 +205,8 @@ function portsEqual(
   a: readonly FlowPortGeometry[] | undefined,
   b: readonly FlowPortGeometry[] | undefined,
 ): boolean {
-  if (a === b) return true;
+  // applyMeasure deletes empty lists. Reobserving a portless node must be a no-op.
+  if (a === b || (!a?.length && !b?.length)) return true;
   if (!a || !b || a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
     const left = a[index]!;
