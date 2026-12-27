@@ -631,6 +631,8 @@ export class TpColorPicker extends TpFormElement<string> {
       attributes: false,
       subtree: false,
     });
+    // Restore the authored trigger, field bindings and nested parts released on detach.
+    if (this.hasUpdated) this.requestUpdate();
   }
 
   override disconnectedCallback(): void {
@@ -681,6 +683,7 @@ export class TpColorPicker extends TpFormElement<string> {
     this.toggleAttribute('data-open', this.picker === 'popup' && this.open);
     this.setFormValue(this.value || null, this.value);
     this.setRequiredValidity(this.required && !this.value, this.#strings.valueMissing);
+    if (!this.isConnected) return;
     this.#syncNumberFields();
     this.#syncComposition();
     this.#syncColorTrigger();
@@ -1523,7 +1526,7 @@ export class TpColorPicker extends TpFormElement<string> {
   }
 
   #registerOnce(element: HTMLElement | null, name: string): void {
-    if (!element || this.#registeredParts.has(element)) return;
+    if (!this.isConnected || !element?.isConnected || this.#registeredParts.has(element)) return;
     this.#registeredParts.set(element, this.presentationController.registerPart(name, element));
   }
 

@@ -332,7 +332,9 @@ export const colorPickerAppearance: PresentationDictionary = {
 /** Layout that is not replaceable appearance. */
 export const colorPickerStructure: PresentationDictionary = {
   'color-picker': [
-    { declarations: { gap: 'var(--_tp-color-picker-space)', 'container-type': 'inline-size' } },
+    { declarations: { gap: 'var(--_tp-color-picker-space)' } },
+    // A popup sizes to its trigger. Containing its inline size collapses that width to zero.
+    { selector: '&[data-picker="inline"]', declarations: { 'container-type': 'inline-size' } },
   ],
   'color-picker-popup': [
     {

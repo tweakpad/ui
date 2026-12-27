@@ -235,7 +235,8 @@
 
 /* tp-color-picker structure */
 /* color-picker */
-&{gap:var(--_tp-color-picker-space);container-type:inline-size}
+&{gap:var(--_tp-color-picker-space)}
+&[data-picker="inline"]{container-type:inline-size}
 /* color-picker-popup */
 &{gap:var(--_tp-color-picker-space);inline-size:max(var(--_tp-color-picker-popup), calc(var(--tp-spacing) * var(--_tp-color-picker-popup-min, 0)));max-inline-size:100%;padding:calc(var(--_tp-color-picker-thumb) / 2 + var(--tp-space-2));--_tp-color-picker-area:max(calc(var(--tp-spacing) * 20), min(var(--_tp-color-picker-area-base), calc(var(--tp-available-height, 100dvh) - calc(var(--tp-spacing) * var(--_tp-color-picker-reserve, 70)))))}
 /* color-picker-area */

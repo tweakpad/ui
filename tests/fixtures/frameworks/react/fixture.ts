@@ -101,6 +101,82 @@ const fruit = [
 ];
 
 const scenarios: Record<string, Scenario> = {
+  async panelReconnect(check) {
+    const { Tabs, ColorInput, Calendar } = bindings;
+    const { ColorPicker, EasingEditor } = widgetBindings;
+    const mounted = await mount(
+      h(
+        Tabs,
+        { defaultValue: 'a', label: 'Settings' },
+        h('button', { slot: 'tab', value: 'a' }, 'General'),
+        h('button', { slot: 'tab', value: 'b' }, 'Appearance'),
+        h('section', { slot: 'panel', value: 'a' }, 'General'),
+        h(
+          'section',
+          { slot: 'panel', value: 'b' },
+          h(
+            ColorPicker,
+            { picker: 'popup', value: '#ffffff', label: 'Color' },
+            h(ColorInput, { slot: 'trigger', variant: 'inline', label: 'Tint' }),
+          ),
+          h(Calendar, { label: 'Date' }),
+          h(EasingEditor, { label: 'Motion', defaultValue: 'spring(1 100 10)' }),
+        ),
+      ),
+    );
+    try {
+      const tabs = mounted.host.querySelector('tp-tabs')!;
+      const panel = tabs.panels[1]!;
+      const tint = panel.querySelector('tp-color-input')!;
+      for (let visit = 1; visit <= 2; visit++) {
+        check('inactive panel is detached', !panel.isConnected);
+        tabs.setValue('b');
+        await settle();
+        const native = tint.shadowRoot!.querySelector('tp-input')!.inputElement!;
+        const style = getComputedStyle(native);
+        check(
+          `visit ${visit} retains the full joined value`,
+          native.isConnected &&
+            native.value === '#ffffff' &&
+            native.clientWidth > 0 &&
+            native.scrollWidth <= native.clientWidth &&
+            style.borderLeftWidth === '0px' &&
+            style.backgroundColor === 'rgba(0, 0, 0, 0)',
+          {
+            value: native.value,
+            width: native.clientWidth,
+            content: native.scrollWidth,
+            border: style.borderLeftWidth,
+            background: style.backgroundColor,
+          },
+        );
+        check(
+          'popup trigger restored',
+          tint.inputElement?.getAttribute('aria-haspopup') === 'dialog',
+        );
+        for (const [host, part] of [
+          ['tp-color-picker', 'color-picker-slider-track'],
+          ['tp-easing-editor', 'easing-editor-slider-track'],
+          ['tp-calendar', 'calendar-day'],
+        ] as const) {
+          const root = panel.querySelector(host)!.shadowRoot!;
+          const target = root.querySelector(
+            part === 'calendar-day' ? 'tp-button.day' : 'tp-slider',
+          );
+          check(
+            `visit ${visit} restores ${part}`,
+            !!target?.shadowRoot?.querySelector(
+              `[data-tp-presentation-part~="${root.host.getAttribute('data-tp-presentation-owner')}-${part}"]`,
+            ),
+          );
+        }
+        tabs.setValue('a');
+        await settle();
+      }
+    } finally {
+      await unmount(mounted);
+    }
+  },
   async button(check) {
     let element: TpButton | null = null;
     let clicks = 0;
@@ -479,7 +555,7 @@ createRoot(document.getElementById('showcase')!).render(h(StrictMode, null, h(Sh
 
 const widgetBindings = (await import(
   /* @vite-ignore */ built ? '/dist/react/widgets/index.js' : '/src/react/widgets/index.ts'
-)) as Record<string, unknown>;
+)) as typeof import('../../../../src/react/widgets/index.js');
 /** Every binding of both entries, by name. */
 const everyBinding = Object.entries({ ...bindings, ...widgetBindings })
   .filter(([, value]) => typeof value === 'function' && 'displayName' in value)

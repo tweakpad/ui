@@ -1274,8 +1274,10 @@ export class TpCalendar extends TpFormElement<CalendarValue> {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    // A moved calendar does not render again; it resumes measuring its weekday labels.
-    if (this.hasUpdated) this.#observeWeekdays();
+    if (this.hasUpdated) {
+      this.#observeWeekdays();
+      void this.#syncChildren();
+    }
   }
 
   override disconnectedCallback(): void {

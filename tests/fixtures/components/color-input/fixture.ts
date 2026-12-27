@@ -108,8 +108,69 @@ const paint = (el: ColorInput) =>
     '--_tp-color-input-paint',
   );
 
+/** #56: an unchanged editor can reconnect without a property update. */
+async function verifyReconnect() {
+  const tint = document.createElement('tp-color-input');
+  tint.variant = 'inline';
+  tint.label = 'Tint';
+  tint.defaultValue = '#ffffff';
+  const joined = (native: HTMLInputElement) =>
+    native
+      .getAttribute('data-tp-presentation-part')
+      ?.split(' ')
+      .some((part) => part.endsWith('-color-input-value'));
+  owner.append(tint);
+  try {
+    await settle(tint);
+    const native = editor(tint)!.inputElement!;
+    const sheets = tint.shadowRoot!.adoptedStyleSheets.length;
+    for (let i = 0; i < 3; i++) {
+      tint.remove();
+      if (joined(native)) throw new Error('Detached editor kept its joined presentation');
+      owner.append(tint);
+      await settle(tint);
+      if (
+        editor(tint)?.inputElement !== native ||
+        !joined(native) ||
+        native.value !== '#ffffff' ||
+        native.clientWidth === 0 ||
+        native.scrollWidth > native.clientWidth ||
+        getComputedStyle(native).borderLeftWidth !== '0px' ||
+        tint.shadowRoot!.adoptedStyleSheets.length !== sheets
+      )
+        throw new Error('Reconnecting lost the joined value or accumulated styles');
+    }
+    tint.showValue = false;
+    await settle(tint);
+    if (joined(native)) throw new Error('Removed editor kept its joined presentation');
+    tint.showValue = true;
+    await tint.updateComplete;
+    tint.remove();
+    await settle(tint);
+    owner.append(tint);
+    await settle(tint);
+    const replacement = editor(tint)!.inputElement!;
+    if (replacement === native || !joined(replacement) || joined(native))
+      throw new Error('Replacing the editor left the wrong registration');
+    return true;
+  } finally {
+    tint.remove();
+  }
+}
+
 Object.assign(window, {
-  colorInputFixture: { $, events, submissions, control, editor, settle, pick, type, paint },
+  colorInputFixture: {
+    $,
+    events,
+    submissions,
+    control,
+    editor,
+    settle,
+    pick,
+    type,
+    paint,
+    verifyReconnect,
+  },
 });
 await customElements.whenDefined('tp-color-input');
 await settle(...document.querySelectorAll<ColorInput>('tp-color-input'));

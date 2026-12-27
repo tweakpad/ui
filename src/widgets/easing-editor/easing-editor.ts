@@ -490,6 +490,7 @@ export class TpEasingEditor extends TpFormElement<string> {
     super.connectedCallback();
     // Field discovers its control through this marker (Field's selector list is closed).
     this.setAttribute('data-field-control', '');
+    if (this.hasUpdated) this.requestUpdate();
   }
 
   override disconnectedCallback(): void {
@@ -534,6 +535,7 @@ export class TpEasingEditor extends TpFormElement<string> {
     this.toggleAttribute('data-presets-open', this.layout === 'compact' && this.presetsOpen);
     this.setFormValue(this.value || null, this.value);
     this.setRequiredValidity(this.required && !this.value, this.#strings.valueMissing);
+    if (!this.isConnected) return;
     this.#syncComposition();
     void this.#registerNestedParts();
     this.#syncRange();
@@ -1211,7 +1213,7 @@ export class TpEasingEditor extends TpFormElement<string> {
   }
 
   #registerOnce(element: HTMLElement | null, name: string): void {
-    if (!element || this.#registeredParts.has(element)) return;
+    if (!this.isConnected || !element?.isConnected || this.#registeredParts.has(element)) return;
     this.#registeredParts.set(element, this.presentationController.registerPart(name, element));
   }
 

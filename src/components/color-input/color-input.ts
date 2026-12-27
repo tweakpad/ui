@@ -216,8 +216,10 @@ export class TpColorInput extends TpFormElement<string> {
   #provided: string | undefined;
   #control: HTMLInputElement | HTMLButtonElement | null = null;
   #valueEditor: TpInput | null = null;
-  #registeredEditor: HTMLElement | null = null;
-  #releaseEditor: (() => void) | undefined;
+  readonly #editorPart = this.presentationController.partReference(
+    'color-input-value',
+    'color-input-value',
+  );
   #session: PickSession | undefined;
   /** A proposal a controlled owner accepted but has not written back yet, shown meanwhile. */
   #overlay: string | undefined;
@@ -251,7 +253,15 @@ export class TpColorInput extends TpFormElement<string> {
     this.#control = element as HTMLInputElement | HTMLButtonElement | null;
   };
   readonly #editorReference = (element: Element | undefined): void => {
-    this.#valueEditor = (element as TpInput | undefined) ?? null;
+    const editor = (this.#valueEditor = (element as TpInput | undefined) ?? null);
+    // Lit restores refs even when a detached panel returns without a render.
+    if (!editor) {
+      this.#editorPart(null);
+      return;
+    }
+    void editor.updateComplete.then(() => {
+      if (this.#valueEditor === editor && this.isConnected) this.#editorPart(editor.inputElement);
+    });
   };
 
   /** The color, serialized in `format`; empty for no color. */
@@ -283,9 +293,6 @@ export class TpColorInput extends TpFormElement<string> {
   }
 
   override disconnectedCallback(): void {
-    this.#releaseEditor?.();
-    this.#releaseEditor = undefined;
-    this.#registeredEditor = null;
     this.#session = undefined;
     this.#overlay = undefined;
     super.disconnectedCallback();
@@ -312,7 +319,6 @@ export class TpColorInput extends TpFormElement<string> {
     if (!this.#session) this.#syncNative();
     this.toggleAttribute('data-filled', this.value !== '');
     this.#syncForm();
-    void this.#registerEditor();
   }
 
   #syncForm(): void {
@@ -490,19 +496,6 @@ export class TpColorInput extends TpFormElement<string> {
     this.#text = this.#shown();
     if (this.#valueEditor) this.#valueEditor.value = this.#text;
     this.requestUpdate();
-  }
-
-  /** The value editor's native input joins the row like an editor in an Input group. */
-  async #registerEditor(): Promise<void> {
-    const editor = this.#valueEditor;
-    if (editor) await editor.updateComplete;
-    const native = (this.#valueEditor === editor && editor?.inputElement) || null;
-    if (native === this.#registeredEditor) return;
-    this.#releaseEditor?.();
-    this.#registeredEditor = native;
-    this.#releaseEditor = native
-      ? this.presentationController.registerPart('color-input-value', native)
-      : undefined;
   }
 
   // ---- rendering --------------------------------------------------------------------------------
