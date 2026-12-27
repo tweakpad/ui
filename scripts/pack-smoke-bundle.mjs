@@ -1,8 +1,10 @@
 /**
- * Whether an unminified bundle carries a module of the published package, by the region comment
- * the bundler writes before each module (`//#region node_modules/@tweakpad/ui/dist/<module>.js`).
+ * Match the complete module header. Rolldown emits either a path comment or a region marker.
  * Tag names are no evidence: shared modules list other components' tags in selectors.
  */
 export function bundlesModule(source, module) {
-  return source.includes(`//#region node_modules/@tweakpad/ui/dist/${module}.js\n`);
+  const path = `node_modules/@tweakpad/ui/dist/${module}.js`;
+  return source
+    .split(/\r?\n/u)
+    .some((line) => line === `// ${path}` || line === `//#region ${path}`);
 }
