@@ -157,12 +157,120 @@ function connectPanels(flow: TpFlow) {
   }
 }
 
-/** Issue #62, including the first zoom from an overview with no prior panel measurements. */
-export async function benchmarkZoom(connected = true) {
+function panelFlow() {
   const flow = document.createElement('tp-flow');
   flow.style.cssText = 'display:block;width:900px;height:700px;position:fixed;inset:0;z-index:1000';
   flow.setAttribute('density', 'compact');
   flow.setAttribute('appearance', 'flat');
+  return flow;
+}
+
+async function preparePanels(flow: TpFlow, connected: boolean) {
+  await flow.updateComplete;
+  flow.schema = {
+    rules: { defaultEdgeKind: 'bezier' },
+    nodes: [2, 3].map((count) => ({
+      type: 'panel' + count,
+      label: 'Test',
+      shape: 'panel',
+      ports: connected
+        ? [
+            { id: 'out', direction: 'output' },
+            { id: 'in', direction: 'input', control: 'v1' },
+            { id: 'aux', direction: 'input', control: 'v0' },
+          ]
+        : [],
+      properties: Array.from({ length: count }, (_, i) => ({
+        key: 'v' + i,
+        label: 'Value ' + i,
+        control: 'slider',
+      })),
+    })),
+  };
+  await frame();
+}
+
+function appendPanels(flow: TpFlow) {
+  for (let i = 0; i < 90; i++) {
+    const node = document.createElement('tp-flow-node');
+    node.id = 'bench-' + i;
+    node.setAttribute('type', i % 2 ? 'panel3' : 'panel2');
+    node.setAttribute('x', String((i % 10) * 250));
+    node.setAttribute('y', String(Math.floor(i / 10) * 200));
+    node.setAttribute('data', '{"v0":25,"v1":50,"v2":75}');
+    flow.append(node);
+  }
+}
+
+/** Issue #61. Count actual Slider updates and direction reads, independent of machine speed. */
+export async function benchmarkSliderMount() {
+  const prototype = customElements.get('tp-slider')!.prototype;
+  const original = Object.getOwnPropertyDescriptors(prototype);
+  const update = prototype.performUpdate;
+  const counts = new WeakMap<HTMLElement, number>();
+  const reads = new WeakSet<HTMLElement>();
+  const results = [];
+  try {
+    Object.defineProperty(prototype, 'direction', {
+      configurable: true,
+      get() {
+        reads.add(this);
+        return original.direction?.get
+          ? original.direction.get.call(this)
+          : Reflect.get(Object.getPrototypeOf(prototype), 'direction', this);
+      },
+    });
+    prototype.performUpdate = function () {
+      counts.set(this, (counts.get(this) ?? 0) + 1);
+      return update.call(this);
+    };
+    for (const direction of ['ltr', 'rtl']) {
+      const flow = panelFlow();
+      flow.style.direction = direction;
+      flow.virtualize = false;
+      flow.detailZoom = flow.minZoom = 0.04;
+      document.body.append(flow);
+      try {
+        await preparePanels(flow, false);
+        const start = performance.now();
+        appendPanels(flow);
+        for (let i = 0; i < 8; i++) await frame();
+        const elapsed = Math.round(performance.now() - start);
+        const fields = [...flow.querySelectorAll('tp-flow-node')].flatMap((host) => [
+          ...host.shadowRoot!.querySelectorAll('tp-slider'),
+        ]);
+        if (fields.length !== 225) throw new Error('Expected 225 mounted Sliders');
+        const updates = fields.reduce((sum, field) => sum + (counts.get(field) ?? 0), 0);
+        if (updates < fields.length || updates > fields.length * 2)
+          throw new Error(`Unexpected Slider update count: ${updates}`);
+        if (fields.some((field) => reads.has(field)))
+          throw new Error('Mount read Slider direction');
+        for (const field of fields) {
+          const root = field.shadowRoot!;
+          const control = root.querySelector('.control')!.getBoundingClientRect();
+          const thumb = root.querySelector('tp-slider-thumb')!.getBoundingClientRect();
+          const ratio = Number(field.value) / 100;
+          const expected = control.left + control.width * (direction === 'rtl' ? 1 - ratio : ratio);
+          if (!control.width || Math.abs(thumb.left - expected) > 1)
+            throw new Error(`Incorrect ${direction} thumb position at ${field.value}`);
+        }
+        results.push({ direction, sliders: fields.length, updates, elapsed });
+      } finally {
+        flow.remove();
+      }
+    }
+    return results;
+  } finally {
+    for (const name of ['direction', 'performUpdate']) {
+      if (original[name]) Object.defineProperty(prototype, name, original[name]);
+      else Reflect.deleteProperty(prototype, name);
+    }
+  }
+}
+
+/** Issue #62, including the first zoom from an overview with no prior panel measurements. */
+export async function benchmarkZoom(connected = true) {
+  const flow = panelFlow();
   if (flow.detailZoom !== 0 || !flow.virtualize) throw new Error('Unexpected Flow zoom defaults');
   flow.virtualize = connected;
   flow.minZoom = 0.04;
@@ -170,37 +278,8 @@ export async function benchmarkZoom(connected = true) {
   if (connected) flow.defaultViewport = { x: 210, y: 180, zoom: 0.2 };
   document.body.append(flow);
   try {
-    await flow.updateComplete;
-    flow.schema = {
-      rules: { defaultEdgeKind: 'bezier' },
-      nodes: [2, 3].map((count) => ({
-        type: 'panel' + count,
-        label: 'Test',
-        shape: 'panel',
-        ports: connected
-          ? [
-              { id: 'out', direction: 'output' },
-              { id: 'in', direction: 'input', control: 'v1' },
-              { id: 'aux', direction: 'input', control: 'v0' },
-            ]
-          : [],
-        properties: Array.from({ length: count }, (_, i) => ({
-          key: 'v' + i,
-          label: 'Value ' + i,
-          control: 'slider',
-        })),
-      })),
-    };
-    await frame();
-    for (let i = 0; i < 90; i++) {
-      const node = document.createElement('tp-flow-node');
-      node.id = 'bench-' + i;
-      node.setAttribute('type', i % 2 ? 'panel3' : 'panel2');
-      node.setAttribute('x', String((i % 10) * 250));
-      node.setAttribute('y', String(Math.floor(i / 10) * 200));
-      node.setAttribute('data', '{"v0":25,"v1":50,"v2":75}');
-      flow.append(node);
-    }
+    await preparePanels(flow, connected);
+    appendPanels(flow);
     if (connected) connectPanels(flow);
     const firstPaths = new Map<string, string>();
     const checkInitial = () => {

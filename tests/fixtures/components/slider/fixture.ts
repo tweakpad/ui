@@ -820,10 +820,32 @@ async function assertGeometry() {
       near(rects.last.left + rects.last.width / 2, rects.control.right),
     { first: rects.first.toJSON(), last: rects.last.toJSON(), control: rects.control.toJSON() },
   );
+  // A centered slider only needs track measurements while ticks are active.
+  const tickCount = () => slider.shadowRoot!.querySelectorAll('.tick').length;
+  slider.style.width = '120px';
+  slider.ticks = 1;
+  await settle(slider);
+  const narrow = tickCount();
+  slider.style.width = '600px';
+  await settle(slider);
+  const wide = tickCount();
+  check('Ticks added after mount follow track resizes', narrow > 0 && wide > narrow, {
+    narrow,
+    wide,
+  });
+  slider.ticks = undefined;
+  slider.style.width = '';
+  await settle(slider);
+  check('Disabling ticks removes them', tickCount() === 0, tickCount());
   slider.thumbAlignment = 'edge';
   slider.setValue([25, 75]);
   await settle(slider);
   rects = geometry();
+  check(
+    'C13 returning to edge alignment restores measured thumb insets',
+    near(rects.first.left, rects.control.left + (rects.control.width - rects.first.width) / 4),
+    rects.first.toJSON(),
+  );
   check(
     'C14 inset inner range is still coherent',
     near(rects.range.left, rects.first.left + rects.first.width / 2) &&

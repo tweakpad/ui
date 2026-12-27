@@ -308,7 +308,8 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
     if (this.#drag) this.#cancelDrag();
     if (this.#control) this.#resize?.unobserve(this.#control);
     this.#control = node;
-    if (node) this.#resize?.observe(node);
+    if (node && sliderTicksActive(this.ticks, this.minimum, this.maximum))
+      this.#resize?.observe(node);
   };
   /** The Control's measured length along the orientation, for tick thinning. */
   #controlLength = 0;
@@ -687,7 +688,7 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
         cleanup: this.presentationController.registerPart('slider-thumb', node),
       });
       // Registration happens while the thumb renders; the observer's first callback measures it.
-      this.#resize?.observe(node);
+      if (this.thumbAlignment !== 'center') this.#resize?.observe(node);
     } else this.#measurements.delete(thumb.inputId);
   }
   #measureThumb(thumb: TpSliderThumb, node: HTMLElement): void {
@@ -1663,7 +1664,36 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
       attributes: true,
       attributeFilter: ['index', 'disabled', 'readonly', 'dir', 'lang', 'slot'],
     });
-    this.#resize = new window.ResizeObserver((entries) => {
+    this.#environment.connect();
+    // The initial update already discovers the thumbs. On reconnect their
+    // registrations were released and have to be restored even without changes.
+    if (this.hasUpdated) this.thumbChanged();
+  }
+  #observeSizes(changed: PropertyValues<this>): void {
+    if (!this.isConnected) return;
+    const ticks = sliderTicksActive(this.ticks, this.minimum, this.maximum);
+    const inset = this.thumbAlignment !== 'center';
+    // A centered thumb travels the full track. Only tick thinning needs the
+    // control length, and only inset alignment needs the thumb size.
+    if (!ticks && !inset && !this.#resize) return;
+    if (
+      this.#resize &&
+      !changed.has('ticks') &&
+      !changed.has('minimum') &&
+      !changed.has('maximum') &&
+      !changed.has('orientation') &&
+      !changed.has('thumbAlignment')
+    )
+      return;
+    this.#resize?.disconnect();
+    if (!inset) this.#measurements.clear();
+    if (!ticks) this.#controlLength = 0;
+    if (!ticks && !inset) {
+      this.#resize = undefined;
+      return;
+    }
+    const window = this.ownerDocument.defaultView!;
+    this.#resize ??= new window.ResizeObserver((entries) => {
       for (const entry of entries) {
         // An unassigned or hidden slider has no layout. Keep its last dimensions
         // until it has a box again instead of rendering a zero-sized thumb and back.
@@ -1674,13 +1704,12 @@ export class TpSlider extends TpFormElement<SliderValue | undefined> implements 
           if (record.node === entry.target) this.#measureThumb(thumb, record.node);
       }
     });
-    for (const record of this.#registered.values()) this.#resize.observe(record.node);
-    if (this.#control) this.#resize.observe(this.#control);
-    this.#environment.connect();
-    this.thumbChanged();
+    if (inset) for (const record of this.#registered.values()) this.#resize.observe(record.node);
+    if (ticks && this.#control) this.#resize.observe(this.#control);
   }
   protected override updated(changed: PropertyValues<this>): void {
     this.#refreshThumbs();
+    this.#observeSizes(changed);
     super.updated(changed);
     this.#bindValueEdit();
     this.toggleAttribute('data-dragging', this.dragging);

@@ -87,6 +87,14 @@ Flow reconnection and nonzero canvas dimensions are insufficient substitutes.
 This failed on baseline before the minimap lifecycle fix. It must pass after the fix,
 including repeated reconnection of the same element.
 
+## Dense inline Slider mount (#61)
+
+On the foreground fixture run `async () => (await import('./zoom.ts')).benchmarkSliderMount()`
+through Chrome DevTools MCP. It mounts 90 panels with 225 inline Sliders in each inherited
+direction with culling and detail changes disabled. After eight frames it checks the thumb
+centers and fails on any Slider direction read or more than two updates per control on average.
+Elapsed time is diagnostic. Use the connected zoom run below to check the same controls with wires.
+
 ## Dense authored zoom (#62)
 
 On a fresh foreground fixture after bootstrap, run the following through DevTools MCP
